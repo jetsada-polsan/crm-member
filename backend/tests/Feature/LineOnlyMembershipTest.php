@@ -95,8 +95,19 @@ class LineOnlyMembershipTest extends TestCase
             'reward_code' => 'CUP', 'title' => 'แก้วน้ำ POPSTAR', 'points_cost' => 100, 'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
         ]);
 
+        $this->lineMessage('U_MENU', 'ของรางวัล', 'rewards')->assertOk();
+        Http::assertSent(function ($request): bool {
+            $message = $request['messages'][0] ?? [];
+            $bubble = $message['contents']['contents'][0] ?? [];
+
+            return ($message['type'] ?? '') === 'flex'
+                && ($message['contents']['type'] ?? '') === 'carousel'
+                && ($bubble['body']['contents'][0]['text'] ?? '') === 'แก้วน้ำ POPSTAR'
+                && str_contains(json_encode($bubble, JSON_UNESCAPED_UNICODE), '100 แต้ม')
+                && ! isset($bubble['hero']);
+        });
+
         $expected = [
-            'ของรางวัล' => 'แก้วน้ำ POPSTAR',
             'วิธีใช้' => 'รอทีมงานยืนยันเจ้าของร้าน',
             'สั่งสินค้า' => 'ส่งต่อให้เซลส์',
             'ติดต่อแอดมิน' => 'จะตอบกลับในแชทนี้',

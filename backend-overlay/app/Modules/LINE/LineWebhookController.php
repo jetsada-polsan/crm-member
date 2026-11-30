@@ -104,6 +104,8 @@ final class LineWebhookController
                         $replyMessage = ['type' => 'text', 'text' => $lineOnly
                             ? 'ได้รับเบอร์ร้านแล้วครับ ทีมงานจะตรวจสอบและยืนยันสิทธิ์ก่อนเปิดให้เช็กแต้ม'
                             : $this->linkInstructions()];
+                    } elseif ($this->isRewardsCommand($text) && ($rewardsCard = $this->rewardsFlexMessage()) !== null) {
+                        $replyMessage = $rewardsCard;
                     } else {
                         $replyMessage = [
                             'type' => 'text',
@@ -600,6 +602,71 @@ final class LineWebhookController
         }
 
         return 'ขออภัย ยังไม่เข้าใจข้อความนี้ครับ พิมพ์ “เช็คแต้ม”, “ของรางวัล”, “วิธีใช้” หรือ “ติดต่อเรา” ได้เลย';
+    }
+
+    private function isRewardsCommand(string $text): bool
+    {
+        $normalized = mb_strtolower(preg_replace('/[\s\p{P}\p{S}]+/u', '', trim($text)) ?? trim($text));
+
+        return in_array($normalized, ['ของรางวัล', 'ของขวัญ', 'รางวัล', 'โปรโมชั่น', 'โปรโมชัน'], true);
+    }
+
+    /**
+     * Rewards as a swipeable card carousel; each card shows a picture when one is published for its reward code.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function rewardsFlexMessage(): ?array
+    {
+        $now = now();
+        $rewards = DB::table('loyalty_rewards')
+            ->where('is_active', true)
+            ->where(fn ($q) => $q->whereNull('valid_from')->orWhere('valid_from', '<=', $now))
+            ->where(fn ($q) => $q->whereNull('valid_until')->orWhere('valid_until', '>=', $now))
+            ->orderBy('points_cost')
+            ->limit(12)
+            ->get(['reward_code', 'title', 'description', 'points_cost', 'stock_qty']);
+
+        if ($rewards->isEmpty()) {
+            return null;
+        }
+
+        $imageBase = rtrim((string) config('popstar.public_web_url', 'https://crm.popstarmember.com'), '/').'/line-rewards/';
+        $imageDir = base_path('../web/crm/public/line-rewards/');
+
+        $bubbles = $rewards->map(function (object $reward) use ($imageBase, $imageDir): array {
+            $code = (string) $reward->reward_code;
+            $outOfStock = $reward->stock_qty !== null && (int) $reward->stock_qty <= 0;
+            $body = [
+                ['type' => 'text', 'text' => (string) $reward->title, 'weight' => 'bold', 'size' => 'md', 'wrap' => true, 'color' => '#0F172A'],
+            ];
+            if (trim((string) $reward->description) !== '') {
+                $body[] = ['type' => 'text', 'text' => (string) $reward->description, 'size' => 'xs', 'wrap' => true, 'color' => '#64748B', 'margin' => 'sm'];
+            }
+            $body[] = [
+                'type' => 'box', 'layout' => 'horizontal', 'margin' => 'lg', 'alignItems' => 'center',
+                'contents' => [
+                    ['type' => 'text', 'text' => number_format((int) $reward->points_cost).' แต้ม', 'weight' => 'bold', 'size' => 'xl', 'color' => '#0284C7', 'flex' => 0],
+                    ['type' => 'text', 'text' => $outOfStock ? 'หมดแล้ว' : ($reward->stock_qty === null ? '' : 'เหลือ '.number_format((int) $reward->stock_qty)), 'size' => 'xs', 'color' => $outOfStock ? '#E11D48' : '#94A3B8', 'align' => 'end'],
+                ],
+            ];
+
+            $bubble = [
+                'type' => 'bubble', 'size' => 'kilo',
+                'body' => ['type' => 'box', 'layout' => 'vertical', 'contents' => $body],
+            ];
+            if (preg_match('/^[A-Za-z0-9\-]+$/', $code) === 1 && is_file($imageDir.$code.'.png')) {
+                $bubble['hero'] = ['type' => 'image', 'url' => $imageBase.$code.'.png', 'size' => 'full', 'aspectRatio' => '20:13', 'aspectMode' => 'cover'];
+            }
+
+            return $bubble;
+        })->values()->all();
+
+        return [
+            'type' => 'flex',
+            'altText' => 'ของรางวัล POPSTAR '.count($bubbles).' รายการ',
+            'contents' => ['type' => 'carousel', 'contents' => $bubbles],
+        ];
     }
 
     private function activeRewardsReply(): string
