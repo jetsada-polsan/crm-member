@@ -82,6 +82,33 @@ class LineOnlyMembershipTest extends TestCase
         $this->assertDatabaseHas('member_line_accounts', ['line_user_id' => 'U_CUSTOMER', 'binding_status' => 'revoked']);
     }
 
+    public function test_every_rich_menu_button_gets_its_own_reply(): void
+    {
+        config([
+            'popstar.line_only_members' => true,
+            'popstar.line_channel_secret' => 'fixture-secret',
+            'popstar.line_channel_access_token' => 'fixture-token',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.line.me/*' => Http::response()]);
+        DB::table('loyalty_rewards')->insert([
+            'reward_code' => 'CUP', 'title' => 'แก้วน้ำ POPSTAR', 'points_cost' => 100, 'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $expected = [
+            'ของรางวัล' => 'แก้วน้ำ POPSTAR',
+            'วิธีใช้' => 'รอทีมงานยืนยันเจ้าของร้าน',
+            'สั่งสินค้า' => 'ส่งต่อให้เซลส์',
+            'ติดต่อแอดมิน' => 'จะตอบกลับในแชทนี้',
+            'แจ้งเบอร์ร้าน' => 'ส่งเบอร์โทรร้านค้า',
+            'เช็กแต้ม' => 'ส่งเบอร์โทรร้านค้า',
+        ];
+        foreach ($expected as $button => $replyPart) {
+            $this->lineMessage('U_MENU', $button, md5($button))->assertOk();
+            Http::assertSent(fn ($request) => str_contains((string) ($request['messages'][0]['text'] ?? ''), $replyPart));
+        }
+    }
+
     private function lineMessage(string $lineId, string $message, string $eventId): TestResponse
     {
         $body = json_encode(['events' => [[
