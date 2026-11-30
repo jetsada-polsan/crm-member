@@ -70,7 +70,7 @@ class LineOnlyMembershipTest extends TestCase
         $this->postJson($linkUrl, ['erp_customer_id' => null])->assertOk();
         $this->lineMessage('U_CUSTOMER', 'เช็กแต้ม', '04')->assertOk();
 
-        $replies = Http::recorded()->map(fn (array $pair) => $pair[0]['messages'][0]['text'])->values();
+        $replies = Http::recorded()->map(fn (array $pair) => $pair[0]['messages'][0]['text'] ?? $pair[0]['messages'][0]['altText'])->values();
         $firstReply = Http::recorded()->first()[0]['messages'][0];
         $this->assertSame(['แจ้งเบอร์ร้าน', 'เช็กแต้ม'], array_column(array_column($firstReply['quickReply']['items'], 'action'), 'text'));
         $this->assertSame('แต้มสะสม POPSTAR คงเหลือ 125 แต้ม', $replies[1]);

@@ -229,7 +229,11 @@ final class LineWebhookController
         return in_array($normalized, ['เช็คแต้ม', 'เช็กแต้ม', 'แต้ม', 'คะแนน', 'เช็คคะแนน', 'เช็กคะแนน', 'คะแนนสะสม'], true);
     }
 
-    /** @return array{type: string, text: string} */
+    /**
+     * Points balance as a card: shop name, balance and progress towards the next reward.
+     *
+     * @return array<string, mixed>
+     */
     private function pointsOnlyMessage(object $member): array
     {
         $ledger = DB::table('loyalty_points_ledger')->where('member_account_id', $member->id)
@@ -237,7 +241,48 @@ final class LineWebhookController
             ->first();
         $balance = (int) ($ledger->entries > 0 ? $ledger->balance : ($member->erp_point_balance ?? 0));
 
-        return ['type' => 'text', 'text' => 'แต้มสะสม POPSTAR คงเหลือ '.number_format($balance).' แต้ม'];
+        $now = now();
+        $nextReward = DB::table('loyalty_rewards')
+            ->where('is_active', true)
+            ->where('points_cost', '>', $balance)
+            ->where(fn ($q) => $q->whereNull('valid_from')->orWhere('valid_from', '<=', $now))
+            ->where(fn ($q) => $q->whereNull('valid_until')->orWhere('valid_until', '>=', $now))
+            ->orderBy('points_cost')
+            ->first(['title', 'points_cost']);
+
+        $body = [
+            ['type' => 'text', 'text' => 'แต้มคงเหลือ', 'size' => 'sm', 'color' => '#64748B'],
+            ['type' => 'box', 'layout' => 'baseline', 'spacing' => 'sm', 'contents' => [
+                ['type' => 'text', 'text' => number_format($balance), 'size' => '3xl', 'weight' => 'bold', 'color' => '#0284C7', 'flex' => 0],
+                ['type' => 'text', 'text' => 'แต้ม', 'size' => 'md', 'color' => '#0284C7', 'flex' => 0],
+            ]],
+        ];
+
+        if ($nextReward !== null) {
+            $cost = max(1, (int) $nextReward->points_cost);
+            $percent = max(3, min(100, (int) floor(max(0, $balance) * 100 / $cost)));
+            $body[] = ['type' => 'separator', 'margin' => 'lg'];
+            $body[] = ['type' => 'text', 'text' => 'อีก '.number_format($cost - max(0, $balance)).' แต้ม แลก '.$nextReward->title, 'size' => 'xs', 'color' => '#475569', 'wrap' => true, 'margin' => 'lg'];
+            $body[] = ['type' => 'box', 'layout' => 'vertical', 'margin' => 'sm', 'height' => '8px', 'cornerRadius' => '4px', 'backgroundColor' => '#E2E8F0', 'contents' => [
+                ['type' => 'box', 'layout' => 'vertical', 'width' => $percent.'%', 'height' => '8px', 'cornerRadius' => '4px', 'backgroundColor' => '#0EA5E9', 'contents' => []],
+            ]];
+        }
+
+        return [
+            'type' => 'flex',
+            'altText' => 'แต้มสะสม POPSTAR คงเหลือ '.number_format($balance).' แต้ม',
+            'contents' => [
+                'type' => 'bubble',
+                'header' => ['type' => 'box', 'layout' => 'vertical', 'backgroundColor' => '#0284C7', 'paddingAll' => '18px', 'contents' => [
+                    ['type' => 'text', 'text' => 'POPSTAR MEMBER', 'size' => 'xs', 'weight' => 'bold', 'color' => '#BAE6FD'],
+                    ['type' => 'text', 'text' => trim((string) ($member->customer_name ?? '')) ?: 'สมาชิก POPSTAR', 'size' => 'lg', 'weight' => 'bold', 'color' => '#FFFFFF', 'wrap' => true, 'margin' => 'sm'],
+                ]],
+                'body' => ['type' => 'box', 'layout' => 'vertical', 'paddingAll' => '18px', 'contents' => $body],
+                'footer' => ['type' => 'box', 'layout' => 'vertical', 'contents' => [
+                    ['type' => 'button', 'style' => 'primary', 'color' => '#0284C7', 'height' => 'sm', 'action' => ['type' => 'message', 'label' => 'ดูของรางวัล', 'text' => 'ของรางวัล']],
+                ]],
+            ],
+        ];
     }
 
     private function extractTenDigitPhone(string $text): ?string
@@ -274,7 +319,7 @@ final class LineWebhookController
                 ->where('la.binding_status', 'verified')->whereNotNull('la.verified_at')->whereNull('la.revoked_at')
                 ->where('l.verification_status', 'verified')->whereNotNull('l.verified_at')
                 ->where('m.status', 'active')
-                ->select('m.id', 'em.erp_point_balance')
+                ->select('m.id', 'em.erp_point_balance', 'c.customer_name')
                 ->first();
         }
 
