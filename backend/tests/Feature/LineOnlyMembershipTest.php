@@ -120,6 +120,57 @@ class LineOnlyMembershipTest extends TestCase
         }
     }
 
+    public function test_verified_shop_redeems_a_reward_in_line_after_confirming(): void
+    {
+        config([
+            'popstar.line_only_members' => true,
+            'popstar.line_channel_secret' => 'fixture-secret',
+            'popstar.line_channel_access_token' => 'fixture-token',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.line.me/*' => Http::response()]);
+        $admin = StaffUser::query()->create([
+            'name' => 'IT', 'email' => 'it@example.test', 'password' => Hash::make('admin-test-password'),
+            'role' => 'admin', 'is_active' => true,
+        ]);
+        $customerId = DB::table('erp_customers')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_customer_code' => 'TEST-001', 'customer_name' => 'Test shop',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $rewardId = DB::table('loyalty_rewards')->insertGetId([
+            'reward_code' => 'CUP', 'title' => 'แก้วน้ำ POPSTAR', 'points_cost' => 100, 'stock_qty' => 2,
+            'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->lineMessage('U_SHOP', '0812345678', 'phone')->assertOk();
+        $threadId = DB::table('line_chat_threads')->where('line_user_id', 'U_SHOP')->value('id');
+        $memberId = $this->actingAs($admin, 'staff')
+            ->postJson("/api/crm/line-chat/threads/{$threadId}/link-customer", ['erp_customer_id' => $customerId, 'ownership_note' => 'Verified against shop owner records'])
+            ->assertOk()->json('member_account_id');
+        DB::table('loyalty_points_ledger')->insert([
+            'member_account_id' => $memberId, 'event_key' => 'fixture', 'points_delta' => 150, 'reason' => 'fixture', 'created_at' => now(),
+        ]);
+
+        $this->lineMessage('U_STRANGER', 'ยืนยันแลก CUP', 'stranger')->assertOk();
+        $this->lineMessage('U_SHOP', 'แลก CUP', 'ask')->assertOk();
+        $this->assertDatabaseCount('loyalty_redemptions', 0);
+        $this->lineMessage('U_SHOP', 'ยืนยันแลก CUP', 'confirm')->assertOk();
+        $this->lineMessage('U_SHOP', 'ยืนยันแลก CUP', 'again')->assertOk();
+        $this->lineMessage('U_SHOP', 'ประวัติแลก', 'history')->assertOk();
+
+        $this->assertDatabaseCount('loyalty_redemptions', 1);
+        $this->assertDatabaseHas('loyalty_redemptions', ['member_account_id' => $memberId, 'reward_id' => $rewardId, 'status' => 'pending', 'points_spent' => 100]);
+        $this->assertSame(50, (int) DB::table('loyalty_points_ledger')->where('member_account_id', $memberId)->sum('points_delta'));
+        $this->assertSame(1, (int) DB::table('loyalty_rewards')->where('id', $rewardId)->value('stock_qty'));
+
+        $replies = Http::recorded()->map(fn (array $pair) => $pair[0]['messages'][0])->values();
+        $voucher = DB::table('loyalty_redemptions')->value('voucher_code');
+        $this->assertStringContainsString('ตรวจสอบเจ้าของร้าน', $replies[1]['text']);
+        $this->assertSame('ยืนยันแลก แก้วน้ำ POPSTAR', $replies[2]['altText']);
+        $this->assertStringContainsString($voucher, $replies[3]['altText']);
+        $this->assertStringContainsString('แต้มไม่พอ', $replies[4]['text']);
+        $this->assertStringContainsString($voucher, $replies[5]['text']);
+    }
+
     private function lineMessage(string $lineId, string $message, string $eventId): TestResponse
     {
         $body = json_encode(['events' => [[

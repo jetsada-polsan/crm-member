@@ -2,6 +2,7 @@
 
 namespace App\Modules\LINE;
 
+use App\Modules\Loyalty\RewardRedemption;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -104,6 +105,9 @@ final class LineWebhookController
                         $replyMessage = ['type' => 'text', 'text' => $lineOnly
                             ? 'ได้รับเบอร์ร้านแล้วครับ ทีมงานจะตรวจสอบและยืนยันสิทธิ์ก่อนเปิดให้เช็กแต้ม'
                             : $this->linkInstructions()];
+                    } elseif (($redeemReply = $this->redeemCommandReply($text, $lineUserId)) !== null) {
+                        $isPointOrBindAction = true;
+                        $replyMessage = $redeemReply;
                     } elseif ($this->isRewardsCommand($text) && ($rewardsCard = $this->rewardsFlexMessage()) !== null) {
                         $replyMessage = $rewardsCard;
                     } else {
@@ -700,6 +704,11 @@ final class LineWebhookController
                 'type' => 'bubble', 'size' => 'kilo',
                 'body' => ['type' => 'box', 'layout' => 'vertical', 'contents' => $body],
             ];
+            if (! $outOfStock && preg_match('/^[A-Za-z0-9\-]+$/', $code) === 1) {
+                $bubble['footer'] = ['type' => 'box', 'layout' => 'vertical', 'contents' => [
+                    ['type' => 'button', 'style' => 'primary', 'color' => '#0284C7', 'height' => 'sm', 'action' => ['type' => 'message', 'label' => 'แลกเลย', 'text' => 'แลก '.$code]],
+                ]];
+            }
             if (preg_match('/^[A-Za-z0-9\-]+$/', $code) === 1 && is_file($imageDir.$code.'.png')) {
                 $bubble['hero'] = ['type' => 'image', 'url' => $imageBase.$code.'.png', 'size' => 'full', 'aspectRatio' => '20:13', 'aspectMode' => 'cover'];
             }
@@ -712,6 +721,123 @@ final class LineWebhookController
             'altText' => 'ของรางวัล POPSTAR '.count($bubbles).' รายการ',
             'contents' => ['type' => 'carousel', 'contents' => $bubbles],
         ];
+    }
+
+    /**
+     * Handles "แลก CODE" (asks to confirm), "ยืนยันแลก CODE" (spends the points) and "ประวัติแลก" (lists past redemptions).
+     *
+     * @return array<string, mixed>|null null when the text is not a redeem command
+     */
+    private function redeemCommandReply(string $text, string $lineUserId): ?array
+    {
+        $compact = preg_replace('/\s+/u', ' ', trim($text)) ?? trim($text);
+        $isHistory = in_array(str_replace(' ', '', $compact), ['ประวัติแลก', 'ประวัติการแลก', 'ประวัติแลกของ'], true);
+        $isRedeem = preg_match('/^(ยืนยันแลก|แลก)\s*([A-Za-z0-9\-]+)$/u', $compact, $match) === 1;
+        if (! $isHistory && ! $isRedeem) {
+            return null;
+        }
+
+        $member = $this->findMemberByLineUserId($lineUserId);
+        if ($member === null) {
+            return ['type' => 'text', 'text' => $this->linkInstructions()];
+        }
+
+        if ($isHistory) {
+            return ['type' => 'text', 'text' => $this->redemptionHistoryText((int) $member->id)];
+        }
+
+        $reward = DB::table('loyalty_rewards')->where('reward_code', strtoupper($match[2]))->first();
+        if ($reward === null || ! $reward->is_active) {
+            return ['type' => 'text', 'text' => 'ไม่พบของรางวัลนี้ หรือปิดให้แลกแล้วครับ พิมพ์ “ของรางวัล” เพื่อดูรายการล่าสุด'];
+        }
+
+        if ($match[1] === 'แลก') {
+            $balance = (int) DB::table('loyalty_points_ledger')->where('member_account_id', $member->id)->sum('points_delta');
+            $cost = (int) $reward->points_cost;
+            if ($balance < $cost) {
+                return ['type' => 'text', 'text' => 'แต้มยังไม่พอแลก '.$reward->title.' ครับ (ใช้ '.number_format($cost).' แต้ม มีอยู่ '.number_format($balance).' แต้ม ขาดอีก '.number_format($cost - $balance).' แต้ม)'];
+            }
+
+            return [
+                'type' => 'flex',
+                'altText' => 'ยืนยันแลก '.$reward->title,
+                'contents' => [
+                    'type' => 'bubble', 'size' => 'kilo',
+                    'body' => ['type' => 'box', 'layout' => 'vertical', 'spacing' => 'md', 'contents' => [
+                        ['type' => 'text', 'text' => 'ยืนยันการแลกของรางวัล', 'size' => 'xs', 'weight' => 'bold', 'color' => '#0284C7'],
+                        ['type' => 'text', 'text' => (string) $reward->title, 'size' => 'lg', 'weight' => 'bold', 'wrap' => true, 'color' => '#0F172A'],
+                        ['type' => 'box', 'layout' => 'vertical', 'spacing' => 'xs', 'contents' => [
+                            $this->labelValueRow('ใช้แต้ม', number_format($cost).' แต้ม'),
+                            $this->labelValueRow('แต้มหลังแลก', number_format($balance - $cost).' แต้ม'),
+                        ]],
+                    ]],
+                    'footer' => ['type' => 'box', 'layout' => 'horizontal', 'spacing' => 'sm', 'contents' => [
+                        ['type' => 'button', 'style' => 'secondary', 'height' => 'sm', 'action' => ['type' => 'message', 'label' => 'ยกเลิก', 'text' => 'ของรางวัล']],
+                        ['type' => 'button', 'style' => 'primary', 'color' => '#0284C7', 'height' => 'sm', 'action' => ['type' => 'message', 'label' => 'ยืนยัน', 'text' => 'ยืนยันแลก '.$reward->reward_code]],
+                    ]],
+                ],
+            ];
+        }
+
+        $result = app(RewardRedemption::class)->redeem((int) $member->id, (int) $reward->id);
+        if (! $result['ok']) {
+            $reason = match ($result['status']) {
+                409 => 'ของรางวัลนี้หมดแล้ว',
+                422 => $result['error'] === 'Insufficient points balance' ? 'แต้มไม่พอ' : 'ของรางวัลนี้หมดช่วงเวลาแลกแล้ว',
+                default => 'ยังแลกไม่ได้ในตอนนี้',
+            };
+
+            return ['type' => 'text', 'text' => 'แลกไม่สำเร็จครับ: '.$reason.' แต้มของคุณยังไม่ถูกหัก'];
+        }
+
+        return [
+            'type' => 'flex',
+            'altText' => 'แลก '.$result['reward_title'].' สำเร็จ รหัส '.$result['voucher_code'],
+            'contents' => [
+                'type' => 'bubble', 'size' => 'kilo',
+                'header' => ['type' => 'box', 'layout' => 'vertical', 'backgroundColor' => '#059669', 'paddingAll' => '16px', 'contents' => [
+                    ['type' => 'text', 'text' => 'แลกของรางวัลสำเร็จ', 'weight' => 'bold', 'color' => '#FFFFFF'],
+                ]],
+                'body' => ['type' => 'box', 'layout' => 'vertical', 'spacing' => 'md', 'contents' => [
+                    ['type' => 'text', 'text' => $result['reward_title'], 'size' => 'md', 'weight' => 'bold', 'wrap' => true, 'color' => '#0F172A'],
+                    ['type' => 'text', 'text' => $result['voucher_code'], 'size' => 'xl', 'weight' => 'bold', 'align' => 'center', 'color' => '#059669'],
+                    ['type' => 'box', 'layout' => 'vertical', 'spacing' => 'xs', 'contents' => [
+                        $this->labelValueRow('ใช้ไป', number_format($result['points_spent']).' แต้ม'),
+                        $this->labelValueRow('แต้มคงเหลือ', number_format($result['remaining_balance']).' แต้ม'),
+                        $this->labelValueRow('สถานะ', 'รอทีมงานยืนยัน'),
+                    ]],
+                    ['type' => 'text', 'text' => 'ทีมงานจะติดต่อเรื่องการส่งของรางวัลในแชทนี้ เก็บรหัสนี้ไว้อ้างอิงครับ', 'size' => 'xs', 'wrap' => true, 'color' => '#64748B'],
+                ]],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function labelValueRow(string $label, string $value): array
+    {
+        return ['type' => 'box', 'layout' => 'horizontal', 'contents' => [
+            ['type' => 'text', 'text' => $label, 'size' => 'sm', 'color' => '#64748B'],
+            ['type' => 'text', 'text' => $value, 'size' => 'sm', 'color' => '#0F172A', 'align' => 'end', 'weight' => 'bold'],
+        ]];
+    }
+
+    private function redemptionHistoryText(int $memberId): string
+    {
+        $rows = DB::table('loyalty_redemptions as rd')
+            ->join('loyalty_rewards as rw', 'rw.id', '=', 'rd.reward_id')
+            ->where('rd.member_account_id', $memberId)
+            ->orderByDesc('rd.id')
+            ->limit(5)
+            ->get(['rw.title', 'rd.points_spent', 'rd.status', 'rd.voucher_code', 'rd.created_at']);
+        if ($rows->isEmpty()) {
+            return 'ยังไม่มีประวัติการแลกของรางวัลครับ พิมพ์ “ของรางวัล” เพื่อดูรายการที่แลกได้';
+        }
+
+        $statusLabels = ['pending' => 'รอยืนยัน', 'approved' => 'อนุมัติแล้ว', 'fulfilled' => 'ส่งแล้ว', 'completed' => 'ส่งแล้ว', 'cancelled' => 'ยกเลิก', 'rejected' => 'ไม่อนุมัติ'];
+        $lines = $rows->map(fn (object $row): string => '• '.Carbon::parse($row->created_at)->format('d/m').' '.$row->title
+            .' ('.number_format((int) $row->points_spent).' แต้ม) '.($statusLabels[$row->status] ?? $row->status).' รหัส '.$row->voucher_code);
+
+        return "ประวัติการแลก 5 รายการล่าสุด\n".$lines->implode("\n");
     }
 
     private function activeRewardsReply(): string
