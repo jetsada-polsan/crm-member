@@ -46,6 +46,7 @@ final class SyncController
             'records.*.erp_product_code' => ['required', 'string', 'max:64'],
             'records.*.product_name' => ['required', 'string', 'max:255'],
             'records.*.unit' => ['nullable', 'string', 'max:30'],
+            'records.*.image_url' => ['nullable', 'string', 'max:2048'],
             'records.*.category_code' => ['nullable', 'string', 'max:32'],
             'records.*.category_name' => ['nullable', 'string', 'max:120'],
             'records.*.is_excluded_kpi' => ['nullable', 'boolean'],
@@ -54,6 +55,47 @@ final class SyncController
         return $this->applyBatch('products', $data, function ($record, $source, $now) {
             ErpMirrorUpserter::upsertProduct($source, $record, $now);
         });
+    }
+
+    public function prices(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'source' => ['required', Rule::in(['BPLUS'])],
+            'batch_id' => ['required', 'uuid'],
+            'records' => ['required', 'array', 'list', 'min:1', 'max:10000'],
+            'records.*.price_key' => ['required', 'string', 'max:64', 'distinct:strict'],
+            'records.*.sku' => ['required', 'string', 'max:64'],
+            'records.*.goods' => ['required', 'string', 'max:64'],
+            'records.*.name' => ['required', 'string', 'max:255'],
+            'records.*.category' => ['nullable', 'string', 'max:120'],
+            'records.*.unit' => ['nullable', 'string', 'max:60'],
+            'records.*.unit_qty' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
+            'records.*.price' => ['required', 'numeric', 'min:0', 'max:99999999999999.9999'],
+        ]);
+
+        return $this->applyBatch('prices', $data, function (array $records, string $source): void {
+            $key = ['source_system' => $source, 'price_book_code' => '0'];
+            $snapshots = DB::table('erp_price_snapshots');
+            $snapshots->insertOrIgnore($key + ['synced_at' => now(), 'row_count' => 0]);
+            $snapshots->where($key)->lockForUpdate()->first();
+            $prices = DB::table('erp_product_prices');
+            $prices->where($key)->delete();
+
+            foreach (array_chunk($records, 300) as $chunk) {
+                $prices->insert(array_map(fn (array $record): array => $key + [
+                    'erp_price_key' => $record['price_key'],
+                    'erp_product_code' => $record['sku'],
+                    'goods_code' => $record['goods'],
+                    'product_name' => $record['name'],
+                    'category_name' => $record['category'] ?? null,
+                    'unit' => $record['unit'] ?? null,
+                    'unit_qty' => $record['unit_qty'] ?? null,
+                    'price' => $record['price'],
+                ], $chunk));
+            }
+
+            $snapshots->where($key)->update(['synced_at' => now(), 'row_count' => count($records)]);
+        }, snapshot: true);
     }
 
     public function invoices(Request $request): JsonResponse
@@ -200,11 +242,14 @@ final class SyncController
         });
     }
 
-    private function applyBatch(string $kind, array $data, callable $apply, ?callable $afterCommit = null): JsonResponse
+    private function applyBatch(string $kind, array $data, callable $apply, ?callable $afterCommit = null, bool $snapshot = false): JsonResponse
     {
         $bodyHash = hash('sha256', json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         $already = false;
-        DB::transaction(function () use ($kind, $data, $apply, $bodyHash, &$already) {
+        DB::transaction(function () use ($kind, $data, $apply, $bodyHash, $snapshot, &$already) {
+            if ($snapshot && DB::getDriverName() === 'pgsql') {
+                DB::select('select pg_advisory_xact_lock(19012026, 0)');
+            }
             $batch = DB::table('sync_batches')->where('source_system', $data['source'])->where('kind', $kind)
                 ->where('batch_id', $data['batch_id'])->lockForUpdate()->first();
             if ($batch) {
@@ -216,8 +261,12 @@ final class SyncController
                 return;
             }
             $now = now();
-            foreach ($data['records'] as $record) {
-                $apply($record, $data['source'], $now);
+            if ($snapshot) {
+                $apply($data['records'], $data['source']);
+            } else {
+                foreach ($data['records'] as $record) {
+                    $apply($record, $data['source'], $now);
+                }
             }
             DB::table('sync_batches')->insert([
                 'batch_id' => $data['batch_id'],

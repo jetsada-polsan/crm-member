@@ -13,5 +13,6 @@ return [
     'office_sql_port' => (int) env('OFFICE_SQL_PORT', 1433),
     'line_channel_secret' => env('LINE_CHANNEL_SECRET', ''),
     'line_channel_access_token' => env('LINE_CHANNEL_ACCESS_TOKEN', ''),
+    'line_only_members' => (bool) env('POPSTAR_LINE_ONLY_MEMBERS', true),
     'member_portal_url' => env('MEMBER_PORTAL_URL', 'https://crm.popstarmember.com/m/'),
 ];

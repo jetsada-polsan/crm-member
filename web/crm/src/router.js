@@ -19,8 +19,6 @@ const viewLoaders = {
   sync: () => import('./views/SyncMonitorView.vue'),
   members: () => import('./views/MembersView.vue'),
   'line-inbox': () => import('./views/LineInboxView.vue'),
-  'member-registration': () => import('./views/MemberPortalHandoffView.vue'),
-  'member-portal': () => import('./views/MemberPortalHandoffView.vue'),
   loyalty: () => import('./views/LoyaltyView.vue'),
   rewards: () => import('./views/CrmRewardsView.vue'),
   member: () => import('./views/MemberLoyaltyView.vue'),
@@ -74,18 +72,8 @@ export const CRM_ROUTES = [
     meta: { label: 'ทะเบียนสมาชิก', adminOnly: true },
   },
   { path: '/line-inbox', name: 'line-inbox', component: viewLoaders['line-inbox'], meta: { label: 'แชทลูกค้า LINE OA' } },
-  {
-    path: '/member-registration',
-    name: 'member-registration',
-    component: viewLoaders['member-registration'],
-    meta: { label: 'วิธีสมัครสมาชิก', mode: 'register' },
-  },
-  {
-    path: '/member-portal',
-    name: 'member-portal',
-    component: viewLoaders['member-portal'],
-    meta: { label: 'เปิดหน้าสมาชิก', mode: 'portal' },
-  },
+  { path: '/member-registration', redirect: '/line-inbox' },
+  { path: '/member-portal', redirect: '/line-inbox' },
   { path: '/loyalty', name: 'loyalty', component: viewLoaders.loyalty, meta: { label: 'กติกาแต้ม', adminOnly: true } },
   { path: '/rewards', name: 'rewards', component: viewLoaders.rewards, meta: { label: 'ของรางวัล', adminOnly: true } },
   {
@@ -195,7 +183,7 @@ const NEXT_LIKELY = {
   pipeline: ['customers', 'erp-requests', 'matching'],
   'erp-requests': ['matching', 'customer-360', 'erp-customers'],
   matching: ['customer-360', 'erp-requests', 'erp-customers'],
-  members: ['loyalty', 'rewards', 'member-portal'],
+  members: ['loyalty', 'rewards', 'line-inbox'],
   visits: ['followups', 'plans', 'map'],
 };
 

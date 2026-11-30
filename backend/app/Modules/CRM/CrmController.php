@@ -10,6 +10,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class CrmController
 {
@@ -2152,6 +2154,93 @@ final class CrmController
         return response()->json($payload);
     }
 
+    public function uploadProductImage(Request $request, string $erpProductCode): JsonResponse
+    {
+        abort_unless(in_array($request->user('staff')?->role, ['admin', 'manager'], true), 403);
+        $validated = $request->validate([
+            'image' => ['required', 'image', 'mimes:jpeg,png,webp', 'max:5120'],
+        ]);
+
+        $product = DB::table('erp_products')
+            ->where('source_system', 'BPLUS')
+            ->where('erp_product_code', $erpProductCode)
+            ->first(['id', 'image_url']);
+
+        abort_unless($product, 404, 'ไม่พบสินค้า');
+
+        $file = $validated['image'];
+        $path = $file->store('products/'.hash('sha256', $erpProductCode), 'public');
+        abort_unless($path, 500, 'จัดเก็บรูปสินค้าไม่สำเร็จ');
+        $imageUrl = '/storage/'.ltrim($path, '/');
+
+        DB::table('erp_products')
+            ->where('source_system', 'BPLUS')
+            ->where('erp_product_code', $erpProductCode)
+            ->update([
+                'image_url' => $imageUrl,
+                'updated_at' => now(),
+            ]);
+
+        return response()->json([
+            'ok' => true,
+            'image_url' => $this->productImageUrl($product->id, $imageUrl),
+        ], 201);
+    }
+
+    public function deleteProductImage(string $erpProductCode): JsonResponse
+    {
+        abort_unless(in_array(Auth::guard('staff')->user()?->role, ['admin', 'manager'], true), 403);
+        $product = DB::table('erp_products')
+            ->where('source_system', 'BPLUS')
+            ->where('erp_product_code', $erpProductCode)
+            ->first(['id', 'image_url']);
+
+        abort_unless($product, 404, 'ไม่พบสินค้า');
+
+        DB::table('erp_products')
+            ->where('source_system', 'BPLUS')
+            ->where('erp_product_code', $erpProductCode)
+            ->update([
+                'image_url' => null,
+                'updated_at' => now(),
+            ]);
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function productImage(int $productId): BinaryFileResponse
+    {
+        $stored = DB::table('erp_products')->where('id', $productId)->value('image_url');
+        $path = $this->localProductImagePath((string) $stored);
+        abort_unless($path, 404);
+
+        $file = Storage::disk('public')->path($path);
+        if (! is_file($file)) {
+            $file = public_path('storage/'.$path);
+        }
+        abort_unless(is_file($file), 404);
+
+        return response()->file($file, ['Cache-Control' => 'private, no-cache', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    private function localProductImagePath(string $url): ?string
+    {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+
+        return preg_match('~^/storage/(products/[a-z0-9_-]+/[a-z0-9_-]+\.(?:jpe?g|png|webp))$~iD', $path, $matches)
+            ? $matches[1]
+            : null;
+    }
+
+    private function productImageUrl(int $id, string $stored): ?string
+    {
+        if ($this->localProductImagePath($stored) !== null) {
+            return route('crm.product-image', ['productId' => $id, 'v' => substr(hash('sha256', $stored), 0, 12)], false);
+        }
+
+        return str_starts_with($stored, 'https://') && filter_var($stored, FILTER_VALIDATE_URL) ? $stored : null;
+    }
+
     public function productCatalog(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -2172,6 +2261,13 @@ final class CrmController
             ->first();
 
         if ($snapshot) {
+            $imageMap = DB::table('erp_products')
+                ->where('source_system', 'BPLUS')
+                ->whereNotNull('image_url')
+                ->get(['id', 'erp_product_code', 'image_url'])
+                ->mapWithKeys(fn (object $product): array => [
+                    $product->erp_product_code => $this->productImageUrl($product->id, $product->image_url),
+                ]);
             $allActiveQuery = DB::table('erp_product_prices')
                 ->where('source_system', 'BPLUS')
                 ->where('price_book_code', '0');
@@ -2271,6 +2367,7 @@ final class CrmController
                     'erp_product_code' => $item['erp_product_code'],
                     'product_name' => $item['product_name'],
                     'category_name' => $item['category_name'],
+                    'image_url' => trim((string) ($imageMap[$item['erp_product_code']] ?? '')) ?: null,
                     'unit_summary' => implode(' / ', $unitNames),
                     'small_unit' => $smallUnit,
                     'large_unit' => $largeUnit,

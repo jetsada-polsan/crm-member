@@ -67,6 +67,17 @@ final class ErpMirrorUpserter
         $isExcluded = array_key_exists('is_excluded_kpi', $rec)
             ? filter_var($rec['is_excluded_kpi'], FILTER_VALIDATE_BOOLEAN)
             : SalesRules::isExcludedCategory($categoryCode);
+        $updateData = [
+            'product_name' => (string) ($rec['product_name'] ?? $code),
+            'unit' => $rec['unit'] ?? null,
+            'category_code' => $categoryCode,
+            'category_name' => $rec['category_name'] ?? null,
+            'is_excluded_kpi' => $isExcluded,
+            'updated_at' => $now,
+        ];
+        if (array_key_exists('image_url', $rec)) {
+            $updateData['image_url'] = $rec['image_url'] ? trim((string) $rec['image_url']) : null;
+        }
 
         $exists = DB::table('erp_products')
             ->where('source_system', $source)
@@ -77,14 +88,7 @@ final class ErpMirrorUpserter
             ['source_system' => $source, 'erp_product_code' => $code],
             array_merge(
                 $exists ? [] : ['created_at' => $now],
-                [
-                    'product_name' => (string) ($rec['product_name'] ?? $code),
-                    'unit' => $rec['unit'] ?? null,
-                    'category_code' => $categoryCode,
-                    'category_name' => $rec['category_name'] ?? null,
-                    'is_excluded_kpi' => $isExcluded,
-                    'updated_at' => $now,
-                ]
+                $updateData
             )
         );
 

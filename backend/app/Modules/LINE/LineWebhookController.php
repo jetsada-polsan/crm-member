@@ -14,6 +14,10 @@ final class LineWebhookController
 {
     private function linkInstructions(): string
     {
+        if (config('popstar.line_only_members')) {
+            return 'ส่งเบอร์โทรร้านค้าในแชทนี้ ทีมงานจะตรวจสอบเจ้าของร้านก่อนเปิดให้เช็กแต้มครับ';
+        }
+
         $url = trim((string) config('popstar.member_portal_url', 'https://crm.popstarmember.com/m/'));
         if ($url === '') {
             $url = 'https://crm.popstarmember.com/m/';
@@ -42,6 +46,7 @@ final class LineWebhookController
 
         $accessToken = LineConfig::channelAccessToken();
         $boundCount = 0;
+        $lineOnly = config('popstar.line_only_members');
 
         foreach (($payload['events'] ?? []) as $event) {
             if (! is_array($event)) {
@@ -51,6 +56,9 @@ final class LineWebhookController
             $eventId = isset($event['webhookEventId']) ? trim((string) $event['webhookEventId']) : null;
             $lineUserId = isset($event['source']['userId']) ? trim((string) $event['source']['userId']) : null;
             $eventType = (string) ($event['type'] ?? 'unknown');
+            if ($lineOnly && ($event['source']['type'] ?? '') !== 'user') {
+                continue;
+            }
 
             if ($eventId !== null && $eventId !== '' && DB::table('line_webhook_events')->where('webhook_event_id', $eventId)->exists()) {
                 continue; // Idempotent webhook replay protection
@@ -58,10 +66,16 @@ final class LineWebhookController
 
             $replyMessage = null;
             $isPointOrBindAction = false;
+            $requestedPhone = null;
 
-            if ($eventType === 'message' && ($event['message']['type'] ?? '') === 'text' && $lineUserId) {
+            if ($lineOnly && $eventType === 'follow' && $lineUserId) {
+                $replyMessage = ['type' => 'text', 'text' => $this->linkInstructions()];
+            } elseif ($eventType === 'message' && ($event['message']['type'] ?? '') === 'text' && $lineUserId) {
                 $text = trim((string) ($event['message']['text'] ?? ''));
-                if (preg_match('/^LINK[:\-\s]+([A-Za-z0-9\-]+)$/i', $text, $m)) {
+                if ($lineOnly && preg_match('/^LINK[:\-\s]+/i', $text)) {
+                    $isPointOrBindAction = true;
+                    $replyMessage = ['type' => 'text', 'text' => $this->linkInstructions()];
+                } elseif (! $lineOnly && preg_match('/^LINK[:\-\s]+([A-Za-z0-9\-]+)$/i', $text, $m)) {
                     $isPointOrBindAction = true;
                     $rawCode = strtoupper(trim($m[1]));
                     $bound = $this->consumeLinkCode($rawCode, $lineUserId);
@@ -75,7 +89,7 @@ final class LineWebhookController
                     $isPointOrBindAction = true;
                     $member = $this->findMemberByLineUserId($lineUserId);
                     if ($member !== null) {
-                        $replyMessage = $this->buildPointsFlexMessage($member);
+                        $replyMessage = $lineOnly ? $this->pointsOnlyMessage($member) : $this->buildPointsFlexMessage($member);
                     } else {
                         $replyMessage = [
                             'type' => 'text',
@@ -86,8 +100,10 @@ final class LineWebhookController
                     $phoneDigits = $this->extractTenDigitPhone($text);
                     if ($phoneDigits !== null && $this->findMemberByLineUserId($lineUserId) === null) {
                         $isPointOrBindAction = true;
-                        // A phone number alone proves nothing, so binding needs a code from the signed-in member portal.
-                        $replyMessage = ['type' => 'text', 'text' => $this->linkInstructions()];
+                        $requestedPhone = $lineOnly ? $phoneDigits : null;
+                        $replyMessage = ['type' => 'text', 'text' => $lineOnly
+                            ? 'ได้รับเบอร์ร้านแล้วครับ ทีมงานจะตรวจสอบและยืนยันสิทธิ์ก่อนเปิดให้เช็กแต้ม'
+                            : $this->linkInstructions()];
                     } else {
                         $replyMessage = [
                             'type' => 'text',
@@ -114,13 +130,20 @@ final class LineWebhookController
                     $event,
                     $isPointOrBindAction ? '' : $accessToken
                 );
+                if ($requestedPhone !== null) {
+                    DB::table('line_chat_threads')->where('line_user_id', $lineUserId)->update([
+                        'requested_member_phone' => $requestedPhone,
+                        'member_link_requested_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
             }
 
-            if ($eventType !== 'message') {
+            if ($eventType !== 'message' && ! ($lineOnly && $eventType === 'follow' && $replyMessage)) {
                 continue;
             }
 
-            if (($event['message']['type'] ?? '') !== 'text' && $lineUserId) {
+            if ($eventType === 'message' && ($event['message']['type'] ?? '') !== 'text' && $lineUserId) {
                 $replyMessage = [
                     'type' => 'text',
                     'text' => 'ได้รับข้อความแล้วครับ ทีมงาน POPSTAR จะตอบกลับในแชทนี้',
@@ -137,12 +160,25 @@ final class LineWebhookController
             if ($replyMessage === null) {
                 $replyMessage = [
                     'type' => 'text',
-                    'text' => 'พิมพ์ “เช็คแต้ม” เพื่อดูคะแนนและของรางวัล หรือพิมพ์ “ติดต่อเรา” เพื่อฝากข้อความถึงทีมงาน',
+                    'text' => $lineOnly
+                        ? 'พิมพ์ “เช็กแต้ม” เพื่อดูแต้มคงเหลือ หรือพิมพ์ “ติดต่อเรา” เพื่อฝากข้อความถึงทีมงาน'
+                        : 'พิมพ์ “เช็คแต้ม” เพื่อดูคะแนนและของรางวัล หรือพิมพ์ “ติดต่อเรา” เพื่อฝากข้อความถึงทีมงาน',
                 ];
             }
 
             $replyToken = $event['replyToken'] ?? null;
             if ($replyToken && $replyMessage !== null && $accessToken !== '') {
+                if ($lineOnly) {
+                    $replyMessage['quickReply'] = [
+                        'items' => array_map(
+                            fn (string $label): array => [
+                                'type' => 'action',
+                                'action' => ['type' => 'message', 'label' => $label, 'text' => $label],
+                            ],
+                            ['แจ้งเบอร์ร้าน', 'เช็กแต้ม'],
+                        ),
+                    ];
+                }
                 $deliveryStatus = 'failed';
                 $deliveryError = null;
 
@@ -191,6 +227,17 @@ final class LineWebhookController
         return in_array($normalized, ['เช็คแต้ม', 'เช็กแต้ม', 'แต้ม', 'คะแนน', 'เช็คคะแนน', 'เช็กคะแนน', 'คะแนนสะสม'], true);
     }
 
+    /** @return array{type: string, text: string} */
+    private function pointsOnlyMessage(object $member): array
+    {
+        $ledger = DB::table('loyalty_points_ledger')->where('member_account_id', $member->id)
+            ->selectRaw('COUNT(*) as entries, COALESCE(SUM(points_delta), 0) as balance')
+            ->first();
+        $balance = (int) ($ledger->entries > 0 ? $ledger->balance : ($member->erp_point_balance ?? 0));
+
+        return ['type' => 'text', 'text' => 'แต้มสะสม POPSTAR คงเหลือ '.number_format($balance).' แต้ม'];
+    }
+
     private function extractTenDigitPhone(string $text): ?string
     {
         $trimmed = trim($text);
@@ -206,6 +253,27 @@ final class LineWebhookController
     {
         if ($lineUserId === '') {
             return null;
+        }
+
+        if (config('popstar.line_only_members')) {
+            return DB::table('member_line_accounts as la')
+                ->join('member_accounts as m', 'm.id', '=', 'la.member_account_id')
+                ->join('line_chat_threads as t', function ($join): void {
+                    $join->on('t.line_user_id', '=', 'la.line_user_id')->on('t.member_account_id', '=', 'm.id');
+                })
+                ->join('member_erp_links as l', function ($join): void {
+                    $join->on('l.member_account_id', '=', 'm.id')->on('l.erp_customer_id', '=', 't.erp_customer_id');
+                })
+                ->join('erp_customers as c', 'c.id', '=', 'l.erp_customer_id')
+                ->leftJoin('erp_members as em', function ($join): void {
+                    $join->on('em.source_system', '=', 'c.source_system')->on('em.member_code', '=', 'l.erp_member_code');
+                })
+                ->where('la.line_user_id', $lineUserId)
+                ->where('la.binding_status', 'verified')->whereNotNull('la.verified_at')->whereNull('la.revoked_at')
+                ->where('l.verification_status', 'verified')->whereNotNull('l.verified_at')
+                ->where('m.status', 'active')
+                ->select('m.id', 'em.erp_point_balance')
+                ->first();
         }
 
         if (Schema::hasColumn('member_accounts', 'line_user_id')) {
@@ -487,6 +555,19 @@ final class LineWebhookController
     {
         $normalized = mb_strtolower(preg_replace('/[\s\p{P}\p{S}]+/u', '', trim($text)) ?? trim($text));
 
+        if (config('popstar.line_only_members')) {
+            if (in_array($normalized, ['แจ้งเบอร์ร้าน', 'สมัครสมาชิก', 'ผูกสมาชิก', 'ผูกบัญชี'], true)) {
+                return $this->findMemberByLineUserId($lineUserId)
+                    ? 'บัญชี LINE นี้ยืนยันแล้วครับ พิมพ์ “เช็กแต้ม” เพื่อดูแต้มคงเหลือ'
+                    : $this->linkInstructions();
+            }
+            if (in_array($normalized, ['ติดต่อเรา', 'แอดมิน', 'เจ้าหน้าที่'], true)) {
+                return 'รับข้อความแล้วครับ ทีมงาน POPSTAR จะตอบกลับในแชทนี้';
+            }
+
+            return 'POPSTAR LINE OA ใช้ตรวจแต้มคงเหลือครับ กด “เช็กแต้ม” หรือ “แจ้งเบอร์ร้าน”';
+        }
+
         if (in_array($normalized, ['ของรางวัล', 'ของขวัญ', 'รางวัล', 'โปรโมชั่น', 'โปรโมชัน'], true)) {
             return $this->activeRewardsReply();
         }
@@ -495,12 +576,14 @@ final class LineWebhookController
             return 'รับข้อความแล้วครับ ทีมงาน POPSTAR จะตอบกลับในแชทนี้';
         }
 
-        if (in_array($normalized, ['ผูกสมาชิก', 'ผูกบัญชี', 'สมัครสมาชิก'], true)) {
+        if (in_array($normalized, ['ผูกสมาชิก', 'ผูกบัญชี', 'สมัครสมาชิก', 'แจ้งเบอร์ร้าน'], true)) {
             if ($this->findMemberByLineUserId($lineUserId) !== null) {
                 return 'บัญชี LINE ของคุณผูกกับสมาชิก POPSTAR แล้วครับ พิมพ์ “เช็คแต้ม” เพื่อดูคะแนนสะสมได้เลย';
             }
 
-            return $this->linkInstructions()."\nหากยังไม่เคยสมัครสมาชิก พิมพ์ชื่อร้านค้าและเบอร์โทรศัพท์ในแชทนี้เพื่อให้แอดมินลงทะเบียนให้ครับ";
+            return config('popstar.line_only_members')
+                ? $this->linkInstructions()
+                : $this->linkInstructions()."\nหากยังไม่เคยสมัครสมาชิก พิมพ์ชื่อร้านค้าและเบอร์โทรศัพท์ในแชทนี้เพื่อให้แอดมินลงทะเบียนให้ครับ";
         }
 
         if (in_array($normalized, ['วิธีใช้', 'ช่วยเหลือ', 'help', 'start', 'เมนู'], true)) {
@@ -564,7 +647,7 @@ final class LineWebhookController
             default => "[ข้อความประเภท {$msgType}]",
         };
 
-        $lineAccount = DB::table('member_line_accounts')
+        $lineAccount = config('popstar.line_only_members') ? null : DB::table('member_line_accounts')
             ->where('line_user_id', $lineUserId)
             ->whereNull('revoked_at')
             ->first();

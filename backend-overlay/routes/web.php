@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\EnsureStaffPasswordChanged;
 use App\Http\Middleware\RejectExecutiveMutations;
+use App\Http\Middleware\RequireMemberPortalEnabled;
 use App\Modules\Core\HealthController;
 use App\Modules\Core\SystemHealthController;
 use App\Modules\CRM\CrmController;
@@ -11,8 +12,10 @@ use App\Modules\CRM\FieldController;
 use App\Modules\CRM\StaffAuthController;
 use App\Modules\CRM\VisitPresentationController;
 use App\Modules\ERPIntegration\ErpLocalSyncController;
+use App\Modules\ERPIntegration\PriceSyncController;
 use App\Modules\ERPIntegration\SyncController;
 use App\Modules\LINE\LineChatController;
+use App\Modules\LINE\LineConfig;
 use App\Modules\LINE\LineWebhookController;
 use App\Modules\Loyalty\LoyaltyController;
 use App\Modules\Member\MemberAuthController;
@@ -24,6 +27,9 @@ Route::get('/api/health', HealthController::class);
 Route::prefix('api/sync/v1')->middleware(['sync.token', 'throttle:60,1'])->group(function () {
     Route::post('/customers', [SyncController::class, 'customers']);
     Route::post('/products', [SyncController::class, 'products']);
+    Route::post('/prices', [SyncController::class, 'prices']);
+    Route::post('/price-request', [PriceSyncController::class, 'claim']);
+    Route::patch('/price-request', [PriceSyncController::class, 'fail']);
     Route::post('/invoices', [SyncController::class, 'invoices']);
     Route::post('/salespersons', [SyncController::class, 'salespersons']);
     Route::post('/members', [SyncController::class, 'members']);
@@ -107,6 +113,11 @@ Route::prefix('api/crm')->group(function () {
         Route::get('/inactive-customers', [CrmController::class, 'inactiveCustomers']);
         Route::get('/products', [CrmController::class, 'products']);
         Route::get('/product-catalog', [CrmController::class, 'productCatalog']);
+        Route::get('/price-sync-request', [PriceSyncController::class, 'status']);
+        Route::post('/price-sync-request', [PriceSyncController::class, 'queue'])->middleware('throttle:6,1,crm-price-request');
+        Route::get('/product-images/{productId}', [CrmController::class, 'productImage'])->whereNumber('productId')->name('crm.product-image');
+        Route::post('/products/{erpProductCode}/image', [CrmController::class, 'uploadProductImage'])->where('erpProductCode', '.*');
+        Route::delete('/products/{erpProductCode}/image', [CrmController::class, 'deleteProductImage'])->where('erpProductCode', '.*');
         Route::post('/field-visits', [FieldController::class, 'storeFieldVisit']);
         Route::get('/field-visits/{visitId}/photos', [FieldController::class, 'visitPhotos']);
         Route::post('/field-visits/{visitId}/photos', [FieldController::class, 'uploadPhoto']);
@@ -151,7 +162,11 @@ Route::prefix('api/crm')->group(function () {
     });
 });
 
-Route::prefix('api/member')->group(function () {
+Route::get('/api/member/line-oa', fn () => response()->json([
+    'add_friend_url' => LineConfig::addFriendUrl(),
+]))->middleware('throttle:60,1');
+
+Route::prefix('api/member')->middleware(RequireMemberPortalEnabled::class)->group(function () {
     Route::get('/csrf', [MemberAuthController::class, 'csrf']);
     Route::post('/register', [MemberAuthController::class, 'register'])->middleware('throttle:member-register');
     Route::post('/login', [MemberAuthController::class, 'login'])->middleware('throttle:member-login');

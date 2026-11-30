@@ -17,6 +17,14 @@
     <div class="mob-only mob-prod-banner">
       <span>📦 ราคาชุด 0 · เปิดใช้งาน</span>
       <strong>{{ fmt(summary.total_matched_skus) }} / {{ fmt(summary.total_active_skus) }} รายการ</strong>
+      <small>อัปเดตล่าสุด {{ priceSyncLabel }}</small>
+    </div>
+
+    <div v-if="canManageImages" class="card price-sync-actions">
+      <button class="btn primary" type="button" :disabled="requestingPrices || priceSyncBusy" @click="requestPrices">
+        {{ requestingPrices ? 'กำลังส่งคำขอ…' : priceSyncBusy ? 'กำลังอัปเดตราคา…' : 'ดึงราคาล่าสุดจาก Bplus' }}
+      </button>
+      <small v-if="priceSyncMessage" class="muted" role="status">{{ priceSyncMessage }}</small>
     </div>
 
     <!-- Summary KPI Strip (Desktop only) -->
@@ -106,6 +114,7 @@
             <thead>
               <tr>
                 <th style="width: 66px; text-align: center">ลำดับ</th>
+                <th style="width: 82px; text-align: center">รูปสินค้า</th>
                 <th style="min-width: 270px">ชื่อสินค้า</th>
                 <th style="min-width: 130px">ชื่อหน่วย</th>
                 <th style="min-width: 135px">หน่วยใหญ่</th>
@@ -118,6 +127,38 @@
               <tr v-for="item in groupedProducts" :key="item.erp_product_code">
                 <td style="text-align: center">
                   <span class="row-num-badge">{{ fmt(item.row_no) }}</span>
+                </td>
+
+                <td style="text-align: center">
+                  <img
+                    v-if="item.image_url && !failedImages.has(item.image_url)"
+                    :src="item.image_url"
+                    :alt="item.product_name"
+                    class="product-image"
+                    loading="lazy"
+                    @error="failedImages.add(item.image_url)"
+                  />
+                  <div v-else class="product-image-placeholder" aria-label="ไม่มีรูปสินค้า">📦</div>
+                  <div v-if="canManageImages" class="product-image-actions">
+                    <label class="btn light mini">
+                      {{ uploadingCode === item.erp_product_code ? 'กำลังอัปโหลด...' : 'เพิ่ม/เปลี่ยนรูป' }}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        :disabled="uploadingCode === item.erp_product_code"
+                        @change="uploadProductImage(item.erp_product_code, $event)"
+                      />
+                    </label>
+                    <button
+                      v-if="item.image_url"
+                      type="button"
+                      class="btn light mini danger"
+                      :disabled="uploadingCode === item.erp_product_code"
+                      @click="deleteProductImage(item.erp_product_code)"
+                    >
+                      ลบ
+                    </button>
+                  </div>
                 </td>
 
                 <td style="white-space: normal">
@@ -189,7 +230,7 @@
               </tr>
 
               <tr v-if="!groupedProducts.length">
-                <td colspan="7" class="placeholder">ไม่พบรายการสินค้าที่ตรงกับคำค้นหา</td>
+                <td colspan="8" class="placeholder">ไม่พบรายการสินค้าที่ตรงกับคำค้นหา</td>
               </tr>
             </tbody>
           </table>
@@ -204,6 +245,35 @@
           >
             <div class="prod-mob-head">
               <span class="row-num-badge">{{ fmt(item.row_no) }}</span>
+              <img
+                v-if="item.image_url && !failedImages.has(item.image_url)"
+                :src="item.image_url"
+                :alt="item.product_name"
+                class="product-image mob"
+                loading="lazy"
+                @error="failedImages.add(item.image_url)"
+              />
+              <div v-else class="product-image-placeholder mob" aria-label="ไม่มีรูปสินค้า">📦</div>
+              <div v-if="canManageImages" class="mob-image-actions">
+                <label class="btn light mini">
+                  รูป
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    :disabled="uploadingCode === item.erp_product_code"
+                    @change="uploadProductImage(item.erp_product_code, $event)"
+                  />
+                </label>
+                <button
+                  v-if="item.image_url"
+                  type="button"
+                  class="btn light mini danger"
+                  :disabled="uploadingCode === item.erp_product_code"
+                  @click="deleteProductImage(item.erp_product_code)"
+                >
+                  ลบ
+                </button>
+              </div>
               <div style="flex: 1; min-width: 0">
                 <strong class="prod-title">{{ item.product_name }}</strong>
                 <div class="prod-meta-tags" style="margin-top: 4px">
@@ -264,16 +334,59 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
-import { useQuery } from '@tanstack/vue-query';
+import { computed, ref, watch } from 'vue';
+import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import PageHeader from '../../../shared/components/PageHeader.vue';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
-import { crmGet, fmt, money } from '../composables/useCrmSession.js';
+import { crmGet, crmMutate, fmt, me, money } from '../composables/useCrmSession.js';
+import { toast } from '../../../shared/composables/useUiStore.js';
 
 const search = ref('');
 const selectedCategory = ref('');
 const page = ref(1);
 const perPage = ref(50);
+const uploadingCode = ref('');
+const failedImages = ref(new Set());
+const canManageImages = computed(() => ['admin', 'manager'].includes(me.value?.role));
+const queryClient = useQueryClient();
+const requestingPrices = ref(false);
+const priceRequestKey = ['crm', 'price-sync-request'];
+const activePriceStatuses = ['queued', 'running'];
+const { data: priceRequest } = useQuery({
+  queryKey: priceRequestKey,
+  queryFn: ({ signal }) => crmGet('/price-sync-request', { signal }),
+  enabled: canManageImages,
+  refetchInterval: (query) => (activePriceStatuses.includes(query.state.data?.status) ? 4000 : false),
+});
+const priceSyncBusy = computed(() => activePriceStatuses.includes(priceRequest.value?.status));
+const priceSyncMessage = computed(() => {
+  switch (priceRequest.value?.status) {
+    case 'queued': return 'ส่งคำขอแล้ว รอเครื่องต้นทางรับคำสั่ง';
+    case 'running': return 'เครื่องต้นทางกำลังอ่านราคาชุด 0 จาก Bplus';
+    case 'completed': return `อัปเดตสำเร็จ ${fmt(priceRequest.value.rows)} แถวราคา`;
+    case 'failed': return 'อัปเดตไม่สำเร็จ ราคาชุดล่าสุดยังใช้งานได้';
+    case 'expired': return 'เครื่องต้นทางยังไม่ตอบกลับ กรุณาลองอีกครั้ง';
+    default: return '';
+  }
+});
+
+watch(() => priceRequest.value?.status, (status, previous) => {
+  if (status === 'completed' && previous !== 'completed') {
+    queryClient.invalidateQueries({ queryKey: ['crm', 'product-catalog'] });
+  }
+});
+
+async function requestPrices() {
+  requestingPrices.value = true;
+  try {
+    const result = await crmMutate('/price-sync-request', 'POST');
+    queryClient.setQueryData(priceRequestKey, result);
+  } catch (error) {
+    toast.error('ส่งคำขออัปเดตราคาไม่สำเร็จ', error);
+  } finally {
+    requestingPrices.value = false;
+  }
+}
 
 const { data, isLoading, isError } = useQuery({
   queryKey: computed(() => ['crm', 'product-catalog', search.value, selectedCategory.value, page.value, perPage.value]),
@@ -336,9 +449,58 @@ function resetFilters() {
   selectedCategory.value = '';
   page.value = 1;
 }
+
+async function uploadProductImage(erpProductCode, event) {
+  const input = event?.target;
+  const file = input?.files?.[0];
+  if (!file) return;
+
+  if (file.size > 5 * 1024 * 1024) {
+    toast.error('ไฟล์รูปใหญ่เกินไป', 'กรุณาใช้ไฟล์ขนาดไม่เกิน 5 MB');
+    input.value = '';
+    return;
+  }
+
+  uploadingCode.value = erpProductCode;
+  try {
+    const formData = new FormData();
+    formData.set('image', file);
+    const result = await crmMutate(`/products/${encodeURIComponent(erpProductCode)}/image`, 'POST', formData);
+    const match = groupedProducts.value.find((item) => item.erp_product_code === erpProductCode);
+    if (match) match.image_url = result.image_url;
+    toast.success('อัปโหลดรูปสำเร็จ');
+  } catch (error) {
+    toast.error('อัปโหลดรูปไม่สำเร็จ', error?.message || '');
+  } finally {
+    uploadingCode.value = '';
+    input.value = '';
+  }
+}
+
+async function deleteProductImage(erpProductCode) {
+  uploadingCode.value = erpProductCode;
+  try {
+    await crmMutate(`/products/${encodeURIComponent(erpProductCode)}/image`, 'DELETE');
+    const match = groupedProducts.value.find((item) => item.erp_product_code === erpProductCode);
+    if (match) match.image_url = null;
+    toast.success('ลบรูปสินค้าแล้ว');
+  } catch (error) {
+    toast.error('ลบรูปไม่สำเร็จ', error?.message || '');
+  } finally {
+    uploadingCode.value = '';
+  }
+}
 </script>
 
 <style scoped>
+.price-sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+  padding: 12px;
+}
 .catalog-total-pill {
   background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%);
   color: #ffffff;
@@ -398,6 +560,76 @@ function resetFilters() {
   color: #475569;
   font-size: 12.5px;
   font-weight: 700;
+}
+
+.product-image,
+.product-image-placeholder {
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+}
+
+.product-image {
+  display: block;
+  margin: 0 auto;
+  object-fit: cover;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.product-image-placeholder {
+  display: inline-grid;
+  place-items: center;
+  margin: 0 auto;
+  background: #f1f5f9;
+  color: #94a3b8;
+  border: 1px dashed #cbd5e1;
+  font-size: 24px;
+}
+
+.product-image-actions,
+.mob-image-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.mob-image-actions {
+  width: 56px;
+  margin: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.product-image-actions input,
+.mob-image-actions input {
+  display: none;
+}
+
+.btn.mini {
+  min-height: 26px;
+  height: 26px;
+  padding: 3px 8px;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.btn.danger {
+  color: #dc2626;
+  border-color: #fecaca;
+  background: #fff7f7;
+}
+
+.product-image.mob,
+.product-image-placeholder.mob {
+  width: 56px;
+  height: 56px;
+  margin: 0;
+  flex: 0 0 56px;
 }
 
 .prod-name-cell {

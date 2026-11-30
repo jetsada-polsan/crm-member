@@ -1,3 +1,4 @@
+param([switch]$ExportJson)
 $ErrorActionPreference = 'Stop'
 $cfg = @{}
 foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config.env') -Encoding UTF8) {
@@ -48,6 +49,11 @@ ORDER BY sm.SKU_CODE, uq.UTQ_QTY, gm.GOODS_CODE, ap.ARPLU_KEY
     } finally { $reader.Close() }
     if ($rows.Count -eq 0) { throw 'No prices returned; previous snapshot retained.' }
     $json = ConvertTo-Json -InputObject @{ rows = @($rows.ToArray()) } -Depth 4 -Compress
+    if ($ExportJson) {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::WriteLine($json)
+        return
+    }
     [IO.File]::WriteAllText($tempPath, $json, [Text.UTF8Encoding]::new($false))
     & 'D:\xampp\php\php.exe' (Join-Path (Split-Path $PSScriptRoot -Parent) 'backend\scripts\import_product_prices.php') $tempPath
     if ($LASTEXITCODE -ne 0) { throw 'Import failed; previous snapshot retained.' }

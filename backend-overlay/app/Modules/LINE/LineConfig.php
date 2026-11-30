@@ -9,7 +9,14 @@ use Throwable;
 
 final class LineConfig
 {
-    public const DEFAULT_WELCOME_MESSAGE = 'ยินดีต้อนรับสู่ Popstar สมาชิก กรุณาเข้าสู่ระบบและยืนยันการผูกบัญชีก่อนดูยอดซื้อและคะแนน';
+    public const DEFAULT_WELCOME_MESSAGE = 'ยินดีต้อนรับสู่ POPSTAR กด “แจ้งเบอร์ร้าน” ให้ทีมงานยืนยันก่อนเช็กแต้มใน LINE';
+
+    public static function addFriendUrl(): ?string
+    {
+        $id = trim((string) (self::allRaw()['line_bot_basic_id'] ?? ''));
+
+        return preg_match('/^@[a-z0-9._-]+$/iD', $id) ? 'https://line.me/R/ti/p/'.rawurlencode($id) : null;
+    }
 
     /**
      * @return array<string, ?string>

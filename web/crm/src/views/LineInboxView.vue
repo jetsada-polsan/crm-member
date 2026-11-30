@@ -77,6 +77,7 @@
               <div class="thread-tags">
                 <span v-if="t.erp_customer_code" class="tag blue">{{ t.erp_customer_code }}</span>
                 <span v-else class="tag orange">ยังไม่ผูกลูกหนี้</span>
+                <span v-if="t.requested_member_phone && !t.member_account_id" class="tag orange">รอยืนยันสมาชิก</span>
                 <span v-if="t.status === 'resolved'" class="tag gray">ปิดเคสแล้ว</span>
                 <span v-if="t.unread_count > 0" class="unread-dot">{{ t.unread_count }}</span>
               </div>
@@ -200,9 +201,14 @@
           <div class="detail-section">
             <div class="detail-head">
               <h4>🏢 ผูกกับลูกหนี้ Bplus ERP</h4>
-              <button v-if="customerSnapshot && !editingLink" type="button" class="btn-link" @click="startEditLink">
-                เปลี่ยนร้าน
+              <button v-if="canVerify && customerSnapshot && !editingLink" type="button" class="btn-link" @click="startEditLink">
+                จัดการการผูก
               </button>
+            </div>
+
+            <div v-if="activeThread.requested_member_phone" class="notice">
+              เบอร์ที่ส่งจาก LINE <strong>{{ activeThread.requested_member_phone }}</strong>
+              · {{ activeThread.member_account_id ? 'ยืนยันสมาชิกแล้ว' : 'รอตรวจสอบเจ้าของร้าน' }}
             </div>
 
             <div v-if="customerSnapshot && !editingLink" class="bound-card">
@@ -239,18 +245,10 @@
                 >
                   🔍 ดูข้อมูล 360°
                 </RouterLink>
-                <button
-                  type="button"
-                  class="btn light"
-                  style="flex: 1; justify-content: center"
-                  @click="insertSummaryToChat"
-                >
-                  📤 ส่งสรุปยอดเข้าแชท
-                </button>
               </div>
             </div>
 
-            <div v-else class="bind-box">
+            <div v-else-if="canVerify" class="bind-box">
               <div class="field" style="margin-bottom: 8px">
                 <label>ค้นหาลูกหนี้ Bplus (รหัส AR / ชื่อร้าน / เบอร์โทร)</label>
                 <input v-model="erpSearch" placeholder="พิมพ์ชื่อร้านหรือรหัสลูกหนี้..." />
@@ -263,12 +261,16 @@
                   </option>
                 </select>
               </div>
+              <div v-if="activeThread.requested_member_phone" class="field">
+                <label for="line-ownership-note">หลักฐานยืนยันเจ้าของร้าน</label>
+                <input id="line-ownership-note" v-model.trim="ownershipNote" maxlength="500" placeholder="เช่น โทรยืนยันกับเบอร์ที่มีในทะเบียนร้านแล้ว" />
+              </div>
               <div style="display: flex; gap: 6px; flex-wrap: wrap">
                 <button
                   type="button"
                   class="btn primary"
                   style="flex: 1; justify-content: center"
-                  :disabled="!selectedErpId || linking"
+                  :disabled="!selectedErpId || linking || (activeThread.requested_member_phone && ownershipNote.length < 8)"
                   @click="saveLinkCustomer"
                 >
                   {{ linking ? 'กำลังผูก...' : '🔗 ผูกกับลูกหนี้รายนี้' }}
@@ -470,7 +472,7 @@ import BaseModal from '../../../shared/components/BaseModal.vue';
 import PageHeader from '../../../shared/components/PageHeader.vue';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
 import { toast } from '../../../shared/composables/useUiStore.js';
-import { crmGet, crmMutate, fmt, isManager } from '../composables/useCrmSession.js';
+import { crmGet, crmMutate, fmt, isManager, me } from '../composables/useCrmSession.js';
 
 const search = ref('');
 const filter = ref('all');
@@ -480,6 +482,8 @@ const sending = ref(false);
 const msgScrollRef = ref(null);
 
 const editingLink = ref(false);
+const ownershipNote = ref('');
+const canVerify = computed(() => ['admin', 'manager'].includes(me.value?.role));
 const erpSearch = ref('');
 const selectedErpId = ref('');
 const linking = ref(false);
@@ -575,6 +579,7 @@ const filterTabs = computed(() => [
   { value: 'all', label: 'ทั้งหมด', badge: 0 },
   { value: 'open', label: 'ยังไม่ปิดเคส', badge: summary.value.open_threads },
   { value: 'unlinked', label: 'ยังไม่ผูกลูกหนี้', badge: summary.value.unlinked_threads },
+  { value: 'member_pending', label: 'รอยืนยันสมาชิก', badge: summary.value.pending_members },
   { value: 'unread', label: 'ยังไม่อ่าน', badge: summary.value.total_unread },
 ]);
 
@@ -622,7 +627,7 @@ const { data: erpPickerData } = useQuery({
     if (erpSearch.value.trim()) p.set('q', erpSearch.value.trim());
     return crmGet(`/customers?${p.toString()}`, { signal });
   },
-  enabled: computed(() => Boolean(activeThread.value) && (!customerSnapshot.value || editingLink.value)),
+  enabled: computed(() => canVerify.value && Boolean(activeThread.value) && (!customerSnapshot.value || editingLink.value)),
 });
 const erpOptions = computed(() => erpPickerData.value?.data || []);
 
@@ -637,23 +642,17 @@ const { data: simErpData } = useQuery({
 });
 const simErpOptions = computed(() => simErpData.value?.data || []);
 
-const memberPortalUrl = computed(() => {
-  if (typeof window === 'undefined') return 'http://member.popstar.localhost/';
-  const { protocol, hostname, port } = window.location;
-  if (hostname === 'popstar.localhost') return `${protocol}//member.popstar.localhost${port ? `:${port}` : ''}/`;
-  return `${protocol}//member.${hostname}${port ? `:${port}` : ''}/`;
-});
-
 const quickReplies = computed(() => [
   { label: '👋 ทักทาย', text: 'สวัสดีครับ POPSTAR ยินดีให้บริการครับ สอบถามสินค้าหรือเช็คยอดบิลแจ้งได้เลยครับ' },
   { label: '📦 รับออเดอร์', text: 'ได้รับรายการเรียบร้อยครับ เดี๋ยวแอดมินรีบเช็คสต็อกและแจ้งยืนยันกลับนะครับ' },
-  { label: '🪪 ส่งลิงก์สมาชิก', text: `ลูกค้าสามารถเข้าดูบิลขายและแต้มสะสมได้ที่หน้าสมาชิก POPSTAR ครับ: ${memberPortalUrl.value}` },
+  { label: '💬 วิธีเช็กแต้ม', text: 'ส่งเบอร์ร้านในแชทนี้เพื่อให้ทีมงานยืนยันครับ หลังยืนยันแล้วกด “เช็กแต้ม” ใน LINE ได้เลย โดยไม่ต้องล็อกอินเว็บไซต์' },
 ]);
 
 function selectThread(id) {
   selectedThreadId.value = id;
   editingLink.value = false;
   selectedErpId.value = '';
+  ownershipNote.value = '';
 }
 
 function startEditLink() {
@@ -664,12 +663,6 @@ function startEditLink() {
 
 function applyQuickReply(text) {
   replyText.value = text;
-}
-
-function insertSummaryToChat() {
-  if (!customerSnapshot.value) return;
-  const s = customerSnapshot.value;
-  replyText.value = `สรุปข้อมูลร้าน ${s.customer_name} (${s.erp_customer_code})\n- ยอดซื้อสุทธิปี 2026: ฿${fmtMoney(s.net_sales_before_vat)} (${fmt(s.sale_invoice_count)} บิล)\n- แต้มสะสมปัจจุบัน: ${fmt(s.points_balance)} แต้ม\nดูรายละเอียดเพิ่มเติมได้ที่ ${memberPortalUrl.value}`;
 }
 
 async function sendReply() {
@@ -697,8 +690,10 @@ async function saveLinkCustomer() {
   try {
     await crmMutate(`/line-chat/threads/${activeThread.value.id}/link-customer`, 'POST', {
       erp_customer_id: Number(selectedErpId.value),
+      ownership_note: ownershipNote.value || null,
     });
     editingLink.value = false;
+    ownershipNote.value = '';
     toast.success('ผูกแชทลูกค้ากับลูกหนี้ Bplus เรียบร้อยแล้ว');
     await Promise.all([refetchMessages(), refetchThreads()]);
   } catch (err) {

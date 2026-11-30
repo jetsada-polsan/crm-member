@@ -7,9 +7,9 @@
     <PortalAuthScreen
       v-else-if="!logged"
       default-role="staff"
+      staff-only
       id-prefix="crm"
       :submit-login="handleAuthLogin"
-      :submit-register="handleMemberRegister"
     />
 
     <!-- Temporary or leaked password: the user must set their own before anything else -->
@@ -310,11 +310,6 @@ import CommandPalette from '../../shared/components/CommandPalette.vue';
 import MobileBottomSheet from '../../shared/components/MobileBottomSheet.vue';
 import PortalAuthScreen from '../../shared/components/PortalAuthScreen.vue';
 import AppBootSplash from '../../shared/components/AppBootSplash.vue';
-import {
-  authenticateMemberPortal,
-  getPortalUrl,
-  registerMemberPortal,
-} from '../../shared/composables/usePortalRedirect.js';
 import QuickAddShopModal from './components/QuickAddShopModal.vue';
 import VisitEvidenceWizard from './components/VisitEvidenceWizard.vue';
 import CustomerDetailDrawer from './components/CustomerDetailDrawer.vue';
@@ -449,24 +444,13 @@ function runMobileAction(fn) {
   fn?.();
 }
 
-async function handleAuthLogin({ roleMode, identifier, password }) {
-  if (roleMode === 'member') {
-    const res = await authenticateMemberPortal({ identifier, password });
-    window.location.assign(getPortalUrl('member', res?.redirect_path || '/overview'));
-    return { redirected: true };
-  }
+async function handleAuthLogin({ identifier, password }) {
   await loginStaff(identifier, password);
   if (route.path === '/' || !route.name) {
     await router.replace('/dashboard');
   }
   scheduleIdlePrefetch(route.name || 'dashboard');
   return { redirected: false };
-}
-
-async function handleMemberRegister(payload) {
-  const res = await registerMemberPortal(payload);
-  window.location.assign(getPortalUrl('member', res?.redirect_path || '/overview'));
-  return { redirected: true };
 }
 
 async function handleLogout() {

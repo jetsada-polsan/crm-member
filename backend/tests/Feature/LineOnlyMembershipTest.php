@@ -1,0 +1,98 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\StaffUser;
+use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+class LineOnlyMembershipTest extends TestCase
+{
+    use LazilyRefreshDatabase;
+
+    public function test_customer_web_login_and_registration_are_closed(): void
+    {
+        config(['popstar.line_only_members' => true]);
+        $this->postJson('/api/member/login')->assertNotFound();
+        $this->postJson('/api/member/register')->assertNotFound();
+        $this->getJson('/api/member/invoices')->assertNotFound();
+    }
+
+    public function test_line_only_shows_verified_balance_and_revokes_points_access_on_unlink(): void
+    {
+        config([
+            'popstar.line_only_members' => true,
+            'popstar.line_channel_secret' => 'fixture-secret',
+            'popstar.line_channel_access_token' => 'fixture-token',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.line.me/v2/bot/message/reply' => Http::response()]);
+        $admin = StaffUser::query()->create([
+            'name' => 'IT', 'email' => 'it@example.test', 'password' => Hash::make('admin-test-password'),
+            'role' => 'admin', 'is_active' => true,
+        ]);
+        $customerId = DB::table('erp_customers')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_customer_code' => 'TEST-001', 'customer_name' => 'Test shop',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('erp_sales_invoices')->insert([
+            'source_system' => 'BPLUS', 'branch_code' => '001', 'doc_type' => 'IV',
+            'invoice_no' => 'MY-SALE', 'erp_customer_code' => 'TEST-001', 'sold_at' => '2026-11-29 10:00:00',
+            'doc_category' => 'sale', 'status' => 'posted', 'dt_properties' => 307,
+            'before_vat_amount' => 1200, 'net_amount' => 1200, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $this->lineMessage('U_CUSTOMER', '081-234-5678', '01')->assertOk();
+        $this->assertDatabaseHas('line_chat_threads', ['line_user_id' => 'U_CUSTOMER', 'requested_member_phone' => '0812345678', 'member_account_id' => null]);
+        $this->assertDatabaseCount('member_accounts', 0);
+        $threadId = DB::table('line_chat_threads')->where('line_user_id', 'U_CUSTOMER')->value('id');
+        $linkUrl = "/api/crm/line-chat/threads/{$threadId}/link-customer";
+
+        $this->actingAs($admin, 'staff');
+        $this->getJson('/api/crm/line-chat/threads?filter=member_pending')->assertOk()->assertJsonPath('summary.pending_members', 1);
+        $this->postJson($linkUrl, ['erp_customer_id' => $customerId])->assertUnprocessable();
+        $member = $this->postJson($linkUrl, ['erp_customer_id' => $customerId, 'ownership_note' => 'Verified against shop owner records'])
+            ->assertOk()->json('member_account_id');
+        DB::table('loyalty_points_ledger')->insert([
+            'member_account_id' => $member, 'event_key' => 'line-points-fixture',
+            'points_delta' => 125, 'reason' => 'fixture', 'created_at' => now(),
+        ]);
+        $this->assertDatabaseHas('member_line_accounts', ['line_user_id' => 'U_CUSTOMER', 'binding_status' => 'verified']);
+        $this->getJson('/api/crm/line-chat/threads?filter=member_pending')->assertOk()->assertJsonCount(0, 'threads');
+
+        $this->lineMessage('U_CUSTOMER', 'เช็กแต้ม', '02')->assertOk();
+        $this->lineMessage('U_OTHER', 'เช็กแต้ม', '03')->assertOk();
+        $this->lineMessage('U_CUSTOMER', 'ยอดซื้อ', '05')->assertOk();
+        $this->postJson($linkUrl, ['erp_customer_id' => null])->assertOk();
+        $this->lineMessage('U_CUSTOMER', 'เช็กแต้ม', '04')->assertOk();
+
+        $replies = Http::recorded()->map(fn (array $pair) => $pair[0]['messages'][0]['text'])->values();
+        $firstReply = Http::recorded()->first()[0]['messages'][0];
+        $this->assertSame(['แจ้งเบอร์ร้าน', 'เช็กแต้ม'], array_column(array_column($firstReply['quickReply']['items'], 'action'), 'text'));
+        $this->assertSame('แต้มสะสม POPSTAR คงเหลือ 125 แต้ม', $replies[1]);
+        $this->assertStringContainsString('ตรวจสอบเจ้าของร้าน', $replies[2]);
+        $this->assertStringContainsString('ตรวจแต้มคงเหลือ', $replies[3]);
+        $this->assertStringNotContainsString('MY-SALE', $replies[3]);
+        $this->assertStringNotContainsString('1,200', $replies[3]);
+        $this->assertStringContainsString('ตรวจสอบเจ้าของร้าน', $replies[4]);
+        $this->assertDatabaseHas('member_line_accounts', ['line_user_id' => 'U_CUSTOMER', 'binding_status' => 'revoked']);
+    }
+
+    private function lineMessage(string $lineId, string $message, string $eventId): TestResponse
+    {
+        $body = json_encode(['events' => [[
+            'webhookEventId' => 'event-'.$eventId, 'type' => 'message', 'replyToken' => 'reply-'.$eventId,
+            'source' => ['type' => 'user', 'userId' => $lineId],
+            'message' => ['id' => 'message-'.$eventId, 'type' => 'text', 'text' => $message],
+        ]]], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+
+        return $this->call('POST', '/api/line/webhook', [], [], [], [
+            'HTTP_X_LINE_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, 'fixture-secret', true)),
+            'CONTENT_TYPE' => 'application/json',
+        ], $body);
+    }
+}

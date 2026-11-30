@@ -52,6 +52,7 @@ class LineChatInboxTest extends TestCase
         Http::fake([self::LINE_PUSH_URL => Http::response(['sentMessages' => []], 200)]);
         $threadId = $this->thread();
         $staff = $this->createStaff('sales');
+        DB::table('line_chat_threads')->where('id', $threadId)->update(['assigned_staff_id' => $staff->id]);
         $this->actingAs($staff, 'staff');
 
         $this->postJson("/api/crm/line-chat/threads/{$threadId}/reply", ['body' => '  ขอบคุณครับ  '])
@@ -75,7 +76,9 @@ class LineChatInboxTest extends TestCase
     {
         Http::fake([self::LINE_PUSH_URL => Http::response(['message' => 'Invalid reply token'], 400)]);
         $threadId = $this->thread();
-        $this->actingAs($this->createStaff('sales'), 'staff');
+        $staff = $this->createStaff('sales');
+        DB::table('line_chat_threads')->where('id', $threadId)->update(['assigned_staff_id' => $staff->id]);
+        $this->actingAs($staff, 'staff');
 
         $this->postJson("/api/crm/line-chat/threads/{$threadId}/reply", ['body' => 'hello'])
             ->assertCreated()
@@ -90,7 +93,9 @@ class LineChatInboxTest extends TestCase
     {
         Http::fake();
         $threadId = $this->thread('DEMO_abc123');
-        $this->actingAs($this->createStaff('sales'), 'staff');
+        $staff = $this->createStaff('sales');
+        DB::table('line_chat_threads')->where('id', $threadId)->update(['assigned_staff_id' => $staff->id]);
+        $this->actingAs($staff, 'staff');
 
         $this->postJson("/api/crm/line-chat/threads/{$threadId}/reply", ['body' => 'hello'])
             ->assertCreated()
@@ -135,6 +140,17 @@ class LineChatInboxTest extends TestCase
 
         $this->getJson('/api/crm/line-chat/threads?filter=resolved')->assertOk();
         $this->getJson("/api/crm/line-chat/threads/{$threadId}/messages")->assertOk();
+    }
+
+    public function test_unassigned_sales_staff_cannot_read_or_reply_to_a_member_thread(): void
+    {
+        $threadId = $this->thread();
+        $this->actingAs($this->createStaff('sales'), 'staff');
+
+        $this->getJson('/api/crm/line-chat/threads')->assertOk()->assertJsonCount(0, 'threads');
+        $this->getJson("/api/crm/line-chat/threads/{$threadId}/messages")->assertNotFound();
+        $this->postJson("/api/crm/line-chat/threads/{$threadId}/reply", ['body' => 'hello'])->assertNotFound();
+        $this->postJson("/api/crm/line-chat/threads/{$threadId}/link-customer", ['erp_customer_id' => null])->assertForbidden();
     }
 
     public function test_only_admins_and_managers_can_simulate_incoming_messages(): void

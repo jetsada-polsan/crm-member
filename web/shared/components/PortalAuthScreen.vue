@@ -5,7 +5,7 @@
     :subtitle="headerCopy.subtitle"
     :loading="loading"
   >
-    <LoginRoleSwitcher v-if="!showRegister" v-model="authRole" />
+    <LoginRoleSwitcher v-if="!staffOnly && !showRegister" v-model="authRole" />
 
     <LoginForm
       v-if="!showRegister"
@@ -44,8 +44,9 @@ const props = defineProps({
   },
   idPrefix: { type: String, required: true },
   loading: { type: Boolean, default: false },
+  staffOnly: { type: Boolean, default: false },
   submitLogin: { type: Function, required: true },
-  submitRegister: { type: Function, required: true },
+  submitRegister: { type: Function, default: null },
 });
 
 const authRole = ref(props.defaultRole);

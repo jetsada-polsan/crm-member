@@ -6,6 +6,7 @@ use App\Models\StaffUser;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class CustomerPurchaseHistoryTest extends TestCase
@@ -42,6 +43,33 @@ class CustomerPurchaseHistoryTest extends TestCase
 
         $this->getJson("/api/crm/customers/{$customerId}/invoices")->assertUnauthorized();
         $this->getJson("/api/crm/customers/{$customerId}/purchase-insights")->assertUnauthorized();
+    }
+
+    public function test_sales_reads_legacy_product_image_through_crm_and_cannot_change_it(): void
+    {
+        Storage::fake('public');
+        $path = 'products/FG-1/photo.png';
+        Storage::disk('public')->put($path, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTekAAAAASUVORK5CYII='));
+        $id = DB::table('erp_products')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_product_code' => 'FG-1', 'product_name' => 'Example',
+            'image_url' => 'http://127.0.0.1:8000/storage/'.$path, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('erp_price_snapshots')->insert([
+            'source_system' => 'BPLUS', 'price_book_code' => '0', 'synced_at' => now(), 'row_count' => 1,
+        ]);
+        DB::table('erp_product_prices')->insert([
+            'source_system' => 'BPLUS', 'price_book_code' => '0', 'erp_price_key' => '1',
+            'erp_product_code' => 'FG-1', 'goods_code' => 'FG-1', 'product_name' => 'Example', 'unit' => 'box', 'price' => 35,
+        ]);
+
+        $this->getJson("/api/crm/product-images/{$id}")->assertUnauthorized();
+        $this->actingAs($this->createStaff('sales', 'SL01'), 'staff');
+        $imageUrl = $this->getJson('/api/crm/product-catalog?q=FG-1')->assertOk()->json('grouped_products.0.image_url');
+        $this->assertStringStartsWith("/api/crm/product-images/{$id}?", $imageUrl);
+        $this->get($imageUrl)->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->postJson('/api/crm/products/FG-1/image')->assertForbidden();
+        $this->deleteJson('/api/crm/products/FG-1/image')->assertForbidden();
+        Storage::disk('public')->assertExists($path);
     }
 
     public function test_sales_rep_cannot_read_another_reps_customer_bills(): void
