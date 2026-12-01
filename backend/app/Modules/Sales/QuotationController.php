@@ -37,6 +37,10 @@ final class QuotationController
 
         return response()->json([
             ...$this->summary($quote, $request),
+            'erp_customer_id' => $quote->erp_customer_id ? (int) $quote->erp_customer_id : null,
+            'erp_customer_code' => $quote->erp_customer_id
+                ? DB::table('erp_customers')->where('id', $quote->erp_customer_id)->value('erp_customer_code')
+                : null,
             'customer_phone' => $quote->customer_phone,
             'customer_address' => $quote->customer_address,
             'note' => $quote->note,

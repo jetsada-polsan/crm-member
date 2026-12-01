@@ -43,6 +43,27 @@ class SalesQuotationTest extends TestCase
         $this->get($path)->assertStatus(410)->assertDontSee('น้ำปลา');
     }
 
+    public function test_quote_detail_returns_the_linked_erp_customer_so_it_can_be_copied(): void
+    {
+        $sales = $this->staff('sales@example.test', 'admin');
+        $erpId = DB::table('erp_customers')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_customer_code' => 'C-0042', 'customer_name' => 'ร้านมีรหัส',
+        ]);
+
+        $linked = $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations', [
+            'erp_customer_id' => $erpId,
+            'customer_name' => 'ร้านมีรหัส',
+            'items' => [['product_name' => 'น้ำปลา', 'unit' => 'ขวด', 'qty' => 1, 'unit_price' => 50]],
+        ])->assertCreated();
+        $linked->assertJsonPath('erp_customer_id', $erpId)->assertJsonPath('erp_customer_code', 'C-0042');
+
+        $walkIn = $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations', [
+            'customer_name' => 'ร้านใหม่',
+            'items' => [['product_name' => 'น้ำปลา', 'unit' => 'ขวด', 'qty' => 1, 'unit_price' => 50]],
+        ])->assertCreated();
+        $walkIn->assertJsonPath('erp_customer_id', null)->assertJsonPath('erp_customer_code', null);
+    }
+
     private function staff(string $email, string $role): StaffUser
     {
         return StaffUser::query()->create([
