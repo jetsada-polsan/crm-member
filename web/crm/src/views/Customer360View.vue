@@ -281,6 +281,25 @@
             <div class="minirow">
               <span>คะแนนสะสมใน CRM</span><b>{{ fmt(detail.member_link.loyalty_points_balance || 0) }} แต้ม</b>
             </div>
+            <template v-if="detail.member_link.spend_90d !== undefined">
+              <div class="minirow">
+                <span>ระดับสมาชิก</span><b>{{ detail.member_link.tier_name || 'สมาชิกทั่วไป' }}</b>
+              </div>
+              <div class="minirow">
+                <span>ยอดซื้อ 90 วัน (ก่อน VAT)</span><span>{{ fmt(detail.member_link.spend_90d) }} บาท</span>
+              </div>
+              <div v-if="detail.member_link.next_tier_name" class="minirow">
+                <span>ขึ้นระดับ {{ detail.member_link.next_tier_name }}</span
+                ><span>อีก {{ fmt(detail.member_link.next_tier_gap) }} บาท</span>
+              </div>
+              <div class="minirow">
+                <span>เพดานแต้ม/เดือน</span
+                ><span>{{ detail.member_link.monthly_point_cap ? fmt(detail.member_link.monthly_point_cap) + ' แต้ม' : 'ไม่จำกัด' }}</span>
+              </div>
+              <div v-if="detail.member_link.points_expiring_30d" class="minirow">
+                <span>แต้มหมดอายุใน 30 วัน</span><b style="color: #e11d48">{{ fmt(detail.member_link.points_expiring_30d) }} แต้ม</b>
+              </div>
+            </template>
           </template>
           <div v-else class="small muted">ยังไม่มีบัญชีสมาชิกที่ผ่านการตรวจสอบและยืนยันตัวตน</div>
         </div>

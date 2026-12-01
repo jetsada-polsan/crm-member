@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\StaffUser;
 use App\Modules\Loyalty\InvoicePointsSynchronizer;
 use App\Modules\Loyalty\MemberTier;
 use App\Modules\Loyalty\PointExpiry;
@@ -126,6 +127,26 @@ class LoyaltyTiersCapsExpiryTest extends TestCase
         $this->assertNull(PointExpiry::expiringSoon($this->memberId));
         Carbon::setTestNow('2027-05-15 10:00:00');
         $this->assertSame(50, PointExpiry::expiringSoon($this->memberId)['points']);
+    }
+
+    public function test_customer_360_shows_tier_spend_and_cap(): void
+    {
+        DB::table('loyalty_tiers')->insert(['code' => 'SILVER', 'name' => 'Silver', 'min_spend_3m' => 20000, 'monthly_point_cap' => 600, 'sort_order' => 1, 'is_active' => true]);
+        $customerId = DB::table('erp_customers')->where('erp_customer_code', 'C1')->value('id');
+        $masterId = DB::table('crm_customer_masters')->insertGetId([
+            'internal_customer_code' => 'CM-1', 'erp_customer_id' => $customerId, 'erp_source_system' => 'BPLUS', 'erp_customer_code' => 'C1',
+            'link_status' => 'linked', 'display_name' => 'Shop', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->invoice('A', '2026-11-05', 12000);
+        $admin = StaffUser::query()->create([
+            'name' => 'IT', 'email' => 'it@example.test', 'password' => Hash::make('admin-test-password'), 'role' => 'admin', 'is_active' => true,
+        ]);
+
+        $this->actingAs($admin, 'staff')->getJson("/api/crm/customer-master/{$masterId}")->assertOk()
+            ->assertJsonPath('member_link.tier_name', null)
+            ->assertJsonPath('member_link.next_tier_name', 'Silver')
+            ->assertJsonPath('member_link.next_tier_gap', 8000)
+            ->assertJsonPath('member_link.monthly_point_cap', 100);
     }
 
     private function invoice(string $no, string $soldAt, float $beforeVat, string $category = 'sale', string $status = 'posted'): void

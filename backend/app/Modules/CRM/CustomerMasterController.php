@@ -4,6 +4,8 @@ namespace App\Modules\CRM;
 
 use App\Modules\ERPIntegration\SalesRules;
 use App\Modules\Loyalty\InvoicePointsSynchronizer;
+use App\Modules\Loyalty\MemberTier;
+use App\Modules\Loyalty\PointExpiry;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -334,6 +336,18 @@ final class CustomerMasterController
                     DB::raw("CASE WHEN l.verification_status = 'verified' AND l.verified_at IS NOT NULL AND l.erp_customer_id IS NOT NULL THEN (SELECT COALESCE(SUM(lpl.points_delta), 0) FROM loyalty_points_ledger lpl WHERE lpl.member_account_id = m.id) ELSE NULL END as loyalty_points_balance")
                 )
                 ->first();
+
+            if ($memberLink && $erp && $memberLink->loyalty_points_balance !== null) {
+                $standing = MemberTier::forCustomerAt((string) $erp->source_system, (string) $erp->erp_customer_code, now());
+                $rule = DB::table('loyalty_rules')->where('is_active', true)->orderByDesc('id')->first();
+                $expiring = PointExpiry::expiringSoon((int) $memberLink->member_account_id);
+                $memberLink->tier_name = $standing['tier']->name ?? null;
+                $memberLink->spend_90d = round($standing['spend'], 2);
+                $memberLink->next_tier_name = $standing['next']->name ?? null;
+                $memberLink->next_tier_gap = $standing['next'] ? max(0, (float) $standing['next']->min_spend_3m - $standing['spend']) : null;
+                $memberLink->monthly_point_cap = $standing['tier']->monthly_point_cap ?? ($rule->monthly_point_cap ?? null);
+                $memberLink->points_expiring_30d = $expiring['points'] ?? 0;
+            }
         }
 
         $locations = DB::table('crm_customer_locations')
