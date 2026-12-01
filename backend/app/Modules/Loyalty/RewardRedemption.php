@@ -44,6 +44,10 @@ final class RewardRedemption
             if ($reward->stock_qty !== null && (int) $reward->stock_qty <= 0) {
                 return ['ok' => false, 'status' => 409, 'error' => 'Reward out of stock'];
             }
+            $requiredTier = $reward->min_tier_code ?? null;
+            if ($requiredTier && ! MemberTier::meets(MemberTier::forMember($memberId)['tier'] ?? null, $requiredTier)) {
+                return ['ok' => false, 'status' => 403, 'error' => 'ของรางวัลนี้สำหรับสมาชิกระดับ '.MemberTier::tierName($requiredTier).' ขึ้นไป'];
+            }
 
             $balance = (int) DB::table('loyalty_points_ledger')
                 ->where('member_account_id', $memberId)

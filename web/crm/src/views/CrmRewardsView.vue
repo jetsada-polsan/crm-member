@@ -115,6 +115,7 @@
               <th>ชื่อของรางวัล</th>
               <th>แต้มที่ใช้</th>
               <th>คงเหลือ</th>
+              <th>ระดับขั้นต่ำ</th>
               <th>สถานะ</th>
             </tr>
           </thead>
@@ -132,11 +133,17 @@
               </td>
               <td>{{ fmt(rw.stock_qty) }}</td>
               <td>
+                <select :id="`rw-tier-${rw.id}`" class="input" :value="rw.min_tier_code || ''" @change="setRewardTier(rw, $event.target.value)">
+                  <option value="">ทุกร้าน</option>
+                  <option v-for="t in tiers || []" :key="t.code" :value="t.code">{{ t.name }} ขึ้นไป</option>
+                </select>
+              </td>
+              <td>
                 <span class="tag" :class="rw.is_active ? 'green' : 'gray'">{{ rw.is_active ? 'เปิดให้แลก' : 'ปิด' }}</span>
               </td>
             </tr>
             <tr v-if="!(rewards || []).length">
-              <td colspan="5" class="placeholder">ยังไม่มีของรางวัลในรายการ</td>
+              <td colspan="6" class="placeholder">ยังไม่มีของรางวัลในรายการ</td>
             </tr>
           </tbody>
         </table>
@@ -236,6 +243,21 @@ function redStatusClass(st) {
   if (st === 'approved') return 'blue';
   if (st === 'cancelled') return 'red';
   return 'orange';
+}
+
+const { data: tiers } = useQuery({
+  queryKey: ['crm', 'loyalty-tiers'],
+  queryFn: ({ signal }) => crmGet('/loyalty/tiers', { signal }),
+});
+
+async function setRewardTier(rw, code) {
+  try {
+    await crmMutate(`/loyalty/rewards/${rw.id}`, 'PATCH', { min_tier_code: code || null });
+    rw.min_tier_code = code || null;
+    toast.success(`ตั้งระดับของ ${rw.title} แล้ว`);
+  } catch (err) {
+    toast.error('บันทึกไม่สำเร็จ', err);
+  }
 }
 
 async function submitReward() {

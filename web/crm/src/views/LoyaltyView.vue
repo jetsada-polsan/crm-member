@@ -83,6 +83,8 @@
       </div>
     </div>
 
+    <LoyaltyTierSettings :rules="rules || []" @saved="refetchRules" />
+
     <!-- Loyalty Points Ledger -->
     <div class="card">
       <div class="section-head" style="padding: 16px 18px 0">
@@ -212,6 +214,7 @@
 <script setup>
 import { ref } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
+import LoyaltyTierSettings from '../components/LoyaltyTierSettings.vue';
 import BaseModal from '../../../shared/components/BaseModal.vue';
 import PageHeader from '../../../shared/components/PageHeader.vue';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';

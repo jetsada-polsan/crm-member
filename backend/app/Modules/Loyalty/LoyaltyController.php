@@ -170,6 +170,8 @@ final class LoyaltyController
             'exclude_cancelled' => ['sometimes', 'boolean'],
             'reverse_on_return' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
+            'monthly_point_cap' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'points_expire_months' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:120'],
         ]);
 
         if (array_key_exists('exclude_categories', $d)) {
@@ -469,6 +471,7 @@ final class LoyaltyController
             'is_active' => ['nullable', 'boolean'],
             'valid_from' => ['nullable', 'date'],
             'valid_until' => ['nullable', 'date'],
+            'min_tier_code' => ['nullable', 'string', 'exists:loyalty_tiers,code'],
         ]);
 
         $now = now();
@@ -481,11 +484,50 @@ final class LoyaltyController
             'is_active' => $d['is_active'] ?? false,
             'valid_from' => $d['valid_from'] ?? null,
             'valid_until' => $d['valid_until'] ?? null,
+            'min_tier_code' => $d['min_tier_code'] ?? null,
             'created_at' => $now,
             'updated_at' => $now,
         ]);
 
         return response()->json(['ok' => true, 'id' => $id], 201);
+    }
+
+    public function updateReward(Request $request, int $id): JsonResponse
+    {
+        $this->authorizeManager();
+        abort_unless(DB::table('loyalty_rewards')->where('id', $id)->exists(), 404);
+        $d = $request->validate([
+            'title' => ['sometimes', 'required', 'string', 'max:160'],
+            'points_cost' => ['sometimes', 'integer', 'min:1'],
+            'stock_qty' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            'is_active' => ['sometimes', 'boolean'],
+            'min_tier_code' => ['sometimes', 'nullable', 'string', 'exists:loyalty_tiers,code'],
+        ]);
+        DB::table('loyalty_rewards')->where('id', $id)->update($d + ['updated_at' => now()]);
+
+        return response()->json(['ok' => true, 'id' => $id]);
+    }
+
+    public function tiers(): JsonResponse
+    {
+        $this->authorizeManager();
+
+        return response()->json(DB::table('loyalty_tiers')->orderBy('sort_order')->get());
+    }
+
+    public function updateTier(Request $request, int $id): JsonResponse
+    {
+        $this->authorizeManager();
+        abort_unless(DB::table('loyalty_tiers')->where('id', $id)->exists(), 404);
+        $d = $request->validate([
+            'name' => ['sometimes', 'required', 'string', 'max:80'],
+            'min_spend_3m' => ['sometimes', 'numeric', 'min:0'],
+            'monthly_point_cap' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+        DB::table('loyalty_tiers')->where('id', $id)->update($d + ['updated_at' => now()]);
+
+        return response()->json(['ok' => true, 'id' => $id]);
     }
 
     public function updateRedemptionStatus(Request $request, int $id): JsonResponse

@@ -163,6 +163,9 @@ Route::prefix('api/crm')->group(function () {
             Route::post('/ledger/reverse', [LoyaltyController::class, 'reverseLedger']);
             Route::get('/rewards', [LoyaltyController::class, 'rewards']);
             Route::post('/rewards', [LoyaltyController::class, 'storeReward']);
+            Route::patch('/rewards/{id}', [LoyaltyController::class, 'updateReward'])->whereNumber('id');
+            Route::get('/tiers', [LoyaltyController::class, 'tiers']);
+            Route::patch('/tiers/{id}', [LoyaltyController::class, 'updateTier'])->whereNumber('id');
             Route::get('/redemptions', [LoyaltyController::class, 'redemptions']);
             Route::post('/redemptions/{id}/status', [LoyaltyController::class, 'updateRedemptionStatus']);
         });

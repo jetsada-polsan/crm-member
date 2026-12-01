@@ -2,6 +2,8 @@
 
 namespace App\Modules\LINE;
 
+use App\Modules\Loyalty\MemberTier;
+use App\Modules\Loyalty\PointExpiry;
 use App\Modules\Loyalty\RewardRedemption;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -261,6 +263,19 @@ final class LineWebhookController
                 ['type' => 'text', 'text' => 'แต้ม', 'size' => 'md', 'color' => '#0284C7', 'flex' => 0],
             ]],
         ];
+
+        $standing = MemberTier::activeTiers()->isEmpty() ? null : MemberTier::forMember((int) $member->id);
+        if ($standing !== null) {
+            $body[] = ['type' => 'text', 'text' => 'ระดับ '.($standing['tier']->name ?? 'สมาชิกทั่วไป'), 'size' => 'sm', 'weight' => 'bold', 'color' => '#0F172A', 'margin' => 'md'];
+            if ($standing['next'] !== null) {
+                $gap = max(0, (float) $standing['next']->min_spend_3m - $standing['spend']);
+                $body[] = ['type' => 'text', 'text' => 'ซื้ออีก '.number_format($gap).' บาท ใน 90 วัน ขึ้นระดับ '.$standing['next']->name, 'size' => 'xs', 'color' => '#64748B', 'wrap' => true];
+            }
+        }
+        $expiring = PointExpiry::expiringSoon((int) $member->id);
+        if ($expiring !== null) {
+            $body[] = ['type' => 'text', 'text' => number_format($expiring['points']).' แต้มจะหมดอายุภายใน '.$expiring['by']->format('d/m/').($expiring['by']->year + 543), 'size' => 'xs', 'color' => '#E11D48', 'wrap' => true, 'margin' => 'sm'];
+        }
 
         if ($nextReward !== null) {
             $cost = max(1, (int) $nextReward->points_cost);
@@ -674,7 +689,7 @@ final class LineWebhookController
             ->where(fn ($q) => $q->whereNull('valid_until')->orWhere('valid_until', '>=', $now))
             ->orderBy('points_cost')
             ->limit(12)
-            ->get(['reward_code', 'title', 'description', 'points_cost', 'stock_qty']);
+            ->get(['*']);
 
         if ($rewards->isEmpty()) {
             return null;
@@ -691,6 +706,9 @@ final class LineWebhookController
             ];
             if (trim((string) $reward->description) !== '') {
                 $body[] = ['type' => 'text', 'text' => (string) $reward->description, 'size' => 'xs', 'wrap' => true, 'color' => '#64748B', 'margin' => 'sm'];
+            }
+            if (! empty($reward->min_tier_code)) {
+                $body[] = ['type' => 'text', 'text' => 'เฉพาะสมาชิกระดับ '.MemberTier::tierName($reward->min_tier_code).' ขึ้นไป', 'size' => 'xs', 'weight' => 'bold', 'color' => '#B45309', 'margin' => 'sm', 'wrap' => true];
             }
             $body[] = [
                 'type' => 'box', 'layout' => 'horizontal', 'margin' => 'lg', 'alignItems' => 'center',
@@ -752,6 +770,9 @@ final class LineWebhookController
         }
 
         if ($match[1] === 'แลก') {
+            if (! empty($reward->min_tier_code) && ! MemberTier::meets(MemberTier::forMember((int) $member->id)['tier'] ?? null, $reward->min_tier_code)) {
+                return ['type' => 'text', 'text' => 'ของรางวัลนี้สำหรับสมาชิกระดับ '.MemberTier::tierName($reward->min_tier_code).' ขึ้นไปครับ พิมพ์ “เช็กแต้ม” เพื่อดูระดับของร้าน'];
+            }
             $balance = (int) DB::table('loyalty_points_ledger')->where('member_account_id', $member->id)->sum('points_delta');
             $cost = (int) $reward->points_cost;
             if ($balance < $cost) {
@@ -784,6 +805,7 @@ final class LineWebhookController
             $reason = match ($result['status']) {
                 409 => 'ของรางวัลนี้หมดแล้ว',
                 422 => $result['error'] === 'Insufficient points balance' ? 'แต้มไม่พอ' : 'ของรางวัลนี้หมดช่วงเวลาแลกแล้ว',
+                403 => str_starts_with($result['error'], 'ของรางวัลนี้สำหรับ') ? $result['error'] : 'ยังแลกไม่ได้ในตอนนี้',
                 default => 'ยังแลกไม่ได้ในตอนนี้',
             };
 

@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\StaffUser;
+use App\Modules\Loyalty\PointExpiry;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -81,3 +82,19 @@ Artisan::command('popstar:link-member {member_id} {source} {customer_code} {--ve
     ]);
     $this->info('Verified link saved.');
 })->purpose('Explicitly link a verified member to an ERP customer (admin only)');
+
+/*
+ * Writes off points older than the active rule's points_expire_months (first in, first out).
+ * Does nothing while the rule has no expiry set.
+ */
+Artisan::command('loyalty:expire-points {--dry-run}', function () {
+    $result = PointExpiry::run((bool) $this->option('dry-run'));
+    $this->info(($this->option('dry-run') ? '[dry-run] ' : '')."members: {$result['members']}, points: {$result['points']}");
+
+    return 0;
+})->purpose('Expire loyalty points past their expiry age');
+
+Schedule::command('loyalty:expire-points')
+    ->dailyAt('02:10')
+    ->withoutOverlapping(30)
+    ->appendOutputTo(storage_path('logs/loyalty-expiry.log'));
