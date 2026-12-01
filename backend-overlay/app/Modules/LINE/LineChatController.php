@@ -4,6 +4,7 @@ namespace App\Modules\LINE;
 
 use App\Modules\CRM\CustomerAccess;
 use App\Modules\ERPIntegration\SalesRules;
+use App\Modules\Loyalty\InvoicePointsSynchronizer;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -480,6 +481,9 @@ final class LineChatController
 
         return response()->json(['ok' => true]);
     }
+
+        // Credit the shop's existing invoices, as the other verification paths do.
+        InvoicePointsSynchronizer::syncCustomer((string) $customer->source_system, (string) $customer->erp_customer_code, $now);
 
     public function simulateIncoming(Request $request): JsonResponse
     {

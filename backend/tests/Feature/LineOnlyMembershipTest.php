@@ -45,6 +45,10 @@ class LineOnlyMembershipTest extends TestCase
             'doc_category' => 'sale', 'status' => 'posted', 'dt_properties' => 307,
             'before_vat_amount' => 1200, 'net_amount' => 1200, 'created_at' => now(), 'updated_at' => now(),
         ]);
+        DB::table('loyalty_rules')->insert([
+            'rule_code' => 'STD-100', 'name' => '100 baht = 1 point', 'baht_per_point' => 100, 'points_per_unit' => 1,
+            'min_invoice_amount' => 500, 'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
+        ]);
 
         $this->lineMessage('U_CUSTOMER', '081-234-5678', '01')->assertOk();
         $this->assertDatabaseHas('line_chat_threads', ['line_user_id' => 'U_CUSTOMER', 'requested_member_phone' => '0812345678', 'member_account_id' => null]);
@@ -73,7 +77,8 @@ class LineOnlyMembershipTest extends TestCase
         $replies = Http::recorded()->map(fn (array $pair) => $pair[0]['messages'][0]['text'] ?? $pair[0]['messages'][0]['altText'])->values();
         $firstReply = Http::recorded()->first()[0]['messages'][0];
         $this->assertSame(['แจ้งเบอร์ร้าน', 'เช็กแต้ม'], array_column(array_column($firstReply['quickReply']['items'], 'action'), 'text'));
-        $this->assertSame('แต้มสะสม POPSTAR คงเหลือ 125 แต้ม', $replies[1]);
+        // 125 fixture points + 12 credited from the shop's existing 1,200 baht invoice on verification.
+        $this->assertSame('แต้มสะสม POPSTAR คงเหลือ 137 แต้ม', $replies[1]);
         $this->assertStringContainsString('ตรวจสอบเจ้าของร้าน', $replies[2]);
         $this->assertStringContainsString('ตรวจแต้มคงเหลือ', $replies[3]);
         $this->assertStringNotContainsString('MY-SALE', $replies[3]);
