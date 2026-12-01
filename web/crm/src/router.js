@@ -11,6 +11,7 @@ const viewLoaders = {
   profile: () => import('./views/MobileProfileView.vue'),
   'quick-add': () => import('./views/QuickAddView.vue'),
   visits: () => import('./views/VisitsView.vue'),
+  quotations: () => import('./views/QuotationsView.vue'),
   plans: () => import('./views/PlansView.vue'),
   followups: () => import('./views/FollowupsView.vue'),
   'erp-requests': () => import('./views/ErpRequestsView.vue'),
@@ -44,6 +45,7 @@ export const CRM_ROUTES = [
   { path: '/profile', name: 'profile', component: viewLoaders.profile, meta: { label: 'โปรไฟล์ & ข้อมูลค้างส่ง' } },
   { path: '/quick-add', name: 'quick-add', component: viewLoaders['quick-add'], meta: { label: 'เพิ่มร้านใหม่' } },
   { path: '/visits', name: 'visits', component: viewLoaders.visits, meta: { label: 'ออกตลาด' } },
+  { path: '/quotations', name: 'quotations', component: viewLoaders.quotations, meta: { label: 'ใบเสนอราคา' } },
   { path: '/plans', name: 'plans', component: viewLoaders.plans, meta: { label: 'แผนออกตลาด' } },
   { path: '/followups', name: 'followups', component: viewLoaders.followups, meta: { label: 'งานติดตามผล' } },
   {

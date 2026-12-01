@@ -1,0 +1,52 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\StaffUser;
+use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+
+class SalesQuotationTest extends TestCase
+{
+    use LazilyRefreshDatabase;
+
+    public function test_sales_creates_quote_and_shares_a_read_only_link_until_revoked(): void
+    {
+        $sales = $this->staff('sales@example.test', 'admin');
+        $other = $this->staff('other@example.test', 'sales');
+
+        $created = $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations', [
+            'customer_name' => 'ร้านทดสอบ',
+            'discount' => 10,
+            'items' => [
+                ['product_name' => 'น้ำปลา', 'unit' => 'ขวด', 'qty' => 3, 'unit_price' => 50],
+                ['product_name' => 'น้ำตาล', 'unit' => 'ถุง', 'qty' => 2, 'unit_price' => 25, 'line_discount' => 5],
+            ],
+        ])->assertCreated();
+
+        $created->assertJsonPath('total', 185)->assertJsonPath('status', 'active');
+        $this->assertMatchesRegularExpression('/^QT-\d{4}-0001$/', $created->json('quote_no'));
+        $path = parse_url($created->json('share_url'), PHP_URL_PATH);
+        $this->assertMatchesRegularExpression('#^/api/q/[A-Za-z0-9]{40}$#', $path);
+
+        $this->actingAs($other, 'staff')->getJson('/api/crm/quotations/'.$created->json('id'))->assertNotFound();
+
+        auth('staff')->logout();
+        $this->get($path)->assertOk()->assertSee('น้ำปลา')->assertSee('185.00')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->get('/api/q/'.str_repeat('a', 40))->assertNotFound();
+        $this->assertSame(1, (int) DB::table('sales_quotations')->value('view_count'));
+
+        $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations/'.$created->json('id').'/revoke')->assertOk();
+        auth('staff')->logout();
+        $this->get($path)->assertStatus(410)->assertDontSee('น้ำปลา');
+    }
+
+    private function staff(string $email, string $role): StaffUser
+    {
+        return StaffUser::query()->create([
+            'name' => $email, 'email' => $email, 'password' => Hash::make('test-password-123'), 'role' => $role, 'is_active' => true,
+        ]);
+    }
+}

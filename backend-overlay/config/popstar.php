@@ -15,4 +15,13 @@ return [
     'line_channel_access_token' => env('LINE_CHANNEL_ACCESS_TOKEN', ''),
     'line_only_members' => (bool) env('POPSTAR_LINE_ONLY_MEMBERS', true),
     'member_portal_url' => env('MEMBER_PORTAL_URL', 'https://crm.popstarmember.com/m/'),
+    // Header printed on sales quotations; prices from the price book already include VAT.
+    'quotation' => [
+        'company_name' => env('QUOTE_COMPANY_NAME', 'POPSTAR'),
+        'company_address' => env('QUOTE_COMPANY_ADDRESS', ''),
+        'company_tax_id' => env('QUOTE_COMPANY_TAX_ID', ''),
+        'company_phone' => env('QUOTE_COMPANY_PHONE', ''),
+        'valid_days' => (int) env('QUOTE_VALID_DAYS', 7),
+        'vat_rate' => 7,
+    ],
 ];

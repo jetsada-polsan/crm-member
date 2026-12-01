@@ -98,6 +98,15 @@ export const CRM_NAV_GROUPS = [
         keywords: 'visits เข้าพบ ออกตลาด เช็คอิน รูปถ่าย หลักฐาน',
       },
       {
+        name: 'quotations',
+        path: '/quotations',
+        icon: '🧾',
+        tone: 'emerald',
+        label: 'ใบเสนอราคา',
+        desc: 'สร้างหน้างาน พิมพ์ หรือแชร์ทาง LINE',
+        keywords: 'quotation ใบเสนอราคา เสนอราคา ราคา พิมพ์ แชร์ line',
+      },
+      {
         name: 'plans',
         path: '/plans',
         icon: '📅',

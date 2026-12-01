@@ -20,6 +20,7 @@ use App\Modules\LINE\LineWebhookController;
 use App\Modules\Loyalty\LoyaltyController;
 use App\Modules\Member\MemberAuthController;
 use App\Modules\Member\MemberController;
+use App\Modules\Sales\QuotationController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/api/health', HealthController::class);
@@ -36,6 +37,7 @@ Route::prefix('api/sync/v1')->middleware(['sync.token', 'throttle:60,1'])->group
     Route::get('/cursors', [SyncController::class, 'cursors']);
 });
 Route::post('/api/line/webhook', LineWebhookController::class)->middleware('throttle:120,1');
+Route::get('/api/q/{token}', [QuotationController::class, 'publicView'])->where('token', '[A-Za-z0-9]{1,64}')->middleware('throttle:60,1');
 
 Route::prefix('api/crm')->group(function () {
     Route::get('/csrf', [StaffAuthController::class, 'csrf']);
@@ -122,6 +124,11 @@ Route::prefix('api/crm')->group(function () {
         Route::get('/field-visits/{visitId}/photos', [FieldController::class, 'visitPhotos']);
         Route::post('/field-visits/{visitId}/photos', [FieldController::class, 'uploadPhoto']);
         Route::get('/photos/{photoId}', [FieldController::class, 'downloadPhoto']);
+        Route::get('/quotations', [QuotationController::class, 'index']);
+        Route::post('/quotations', [QuotationController::class, 'store'])->middleware('throttle:30,1');
+        Route::get('/quotations/{id}', [QuotationController::class, 'show'])->whereNumber('id');
+        Route::post('/quotations/{id}/revoke', [QuotationController::class, 'revoke'])->whereNumber('id');
+        Route::post('/quotations/{id}/send-line', [QuotationController::class, 'sendLine'])->whereNumber('id')->middleware('throttle:10,1');
         Route::get('/tasks', [FieldController::class, 'tasks']);
         Route::post('/tasks/{taskId}/complete', [FieldController::class, 'completeTask']);
 
