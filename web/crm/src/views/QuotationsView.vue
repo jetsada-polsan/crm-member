@@ -53,9 +53,9 @@
           </div>
           <button v-for="q in filteredQuotes" :key="q.id" type="button" class="qt-row" @click="openQuote(q.id)">
             <b class="qt-row-name">{{ q.customer_name }}</b>
-            <span class="qt-row-meta">{{ q.quote_no }} · {{ thaiDate(q.created_at) }}</span>
+            <span class="qt-row-meta"><span class="qt-docno">{{ q.quote_no }}</span> · {{ thaiDate(q.created_at) }}</span>
             <span :class="['qt-row-views', { seen: q.view_count }]">
-              {{ q.view_count ? `👁 เปิดดูแล้ว ${q.view_count} ครั้ง` : 'ยังไม่เปิดดู' }}
+              {{ q.view_count ? `เปิดดูแล้ว ${q.view_count} ครั้ง` : 'ยังไม่เปิดดู' }}
             </span>
             <b class="qt-row-total">฿{{ money(q.total) }}</b>
             <span :class="['tag', statusTag(q.status), 'qt-row-tag']">{{ statusLabel(q.status) }}</span>
@@ -127,7 +127,7 @@
                 >
                   <b>{{ c.customer_name }}</b>
                   <small
-                    >{{ c.erp_customer_code }}<template v-if="c.phone"> · {{ c.phone }}</template
+                    ><span class="qt-code">{{ c.erp_customer_code }}</span><template v-if="c.phone"> · {{ c.phone }}</template
                     ><template v-if="c.province"> · {{ c.province }}</template></small
                   >
                 </button>
@@ -174,7 +174,7 @@
                 <div v-else class="qt-prod-img qt-prod-noimg" aria-hidden="true">📦</div>
                 <div class="qt-prod-body">
                   <b class="qt-prod-name">{{ p.product_name }}</b>
-                  <small class="qt-muted">{{ codeOf(p) }}</small>
+                  <span class="qt-code">{{ codeOf(p) }}</span>
                   <div class="qt-units">
                     <template v-for="u in unitsOf(p)" :key="u.unit + u.price">
                       <div v-if="cartLine(p, u)" class="qt-unit-in">
@@ -261,10 +261,10 @@
               {{ sending ? 'กำลังส่ง…' : 'ส่งเข้าแชทร้านผ่าน POPSTAR' }}
             </button>
             <div class="qt-action-grid">
-              <a class="btn" :href="current.share_url" target="_blank" rel="noopener">🖨 พิมพ์ A4</a>
-              <a class="btn" :href="current.share_url + '?size=80'" target="_blank" rel="noopener">🧾 ใบเล็ก 80mm</a>
-              <button type="button" class="btn" @click="copyLink">🔗 คัดลอกลิงก์</button>
-              <button v-if="!isExecutive" type="button" class="btn" @click="duplicate">📄 ทำซ้ำใบนี้</button>
+              <a class="btn" :href="current.share_url" target="_blank" rel="noopener">พิมพ์ A4</a>
+              <a class="btn" :href="current.share_url + '?size=80'" target="_blank" rel="noopener">ใบเล็ก 80mm</a>
+              <button type="button" class="btn" @click="copyLink">คัดลอกลิงก์</button>
+              <button v-if="!isExecutive" type="button" class="btn" @click="duplicate">ทำซ้ำใบนี้</button>
             </div>
             <button v-if="!isExecutive" type="button" class="qt-text-danger" @click="revoke">
               ยกเลิกใบนี้ (ลูกค้าจะเปิดลิงก์ไม่ได้)
@@ -280,36 +280,69 @@
           </template>
         </section>
 
-        <section class="card qt-panel qt-detail-items">
-          <h3 class="qt-section-title">รายการสินค้า ({{ (current.items || []).length }})</h3>
-          <div class="qt-items">
-            <div v-for="it in current.items || []" :key="it.line_no" class="qt-item">
-              <div class="qt-item-name">
-                <b>{{ it.product_name }}</b>
-                <small class="qt-muted">
-                  {{ fmt(it.qty) }} {{ it.unit }} × ฿{{ money(it.unit_price)
-                  }}<template v-if="Number(it.line_discount)"> · ลด ฿{{ money(it.line_discount) }}</template>
-                </small>
-              </div>
-              <b class="qt-item-amt">฿{{ money(it.amount) }}</b>
+        <section class="card qt-panel qt-doc" aria-label="ตัวอย่างใบเสนอราคา">
+          <header class="qt-doc-head">
+            <div class="qt-doc-brand">
+              <b>POPSTAR</b>
+              <small>ใบเสนอราคาสินค้า</small>
             </div>
+            <div class="qt-doc-title">
+              <h3>ใบเสนอราคา</h3>
+              <dl>
+                <div><dt>เลขที่</dt><dd>{{ current.quote_no }}</dd></div>
+                <div><dt>วันที่</dt><dd>{{ thaiDate(current.created_at) }}</dd></div>
+                <div><dt>ยืนราคาถึง</dt><dd>{{ thaiDate(current.valid_until) }}</dd></div>
+              </dl>
+            </div>
+          </header>
+          <div class="qt-doc-to">
+            <span class="qt-doc-label">เรียน</span>
+            <b>{{ current.customer_name }}</b>
+            <span v-if="current.erp_customer_code" class="qt-code">{{ current.erp_customer_code }}</span>
+            <small v-if="current.customer_phone" class="qt-muted">โทร {{ current.customer_phone }}</small>
+          </div>
+          <div class="qt-doc-table-wrap">
+            <table class="qt-doc-table">
+              <thead>
+                <tr>
+                  <th class="c">ลำดับ</th>
+                  <th>รหัส</th>
+                  <th>รายการ</th>
+                  <th class="r">จำนวน</th>
+                  <th class="r">ราคา/หน่วย</th>
+                  <th class="r">จำนวนเงิน</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="it in current.items || []" :key="it.line_no">
+                  <td class="c qt-muted">{{ it.line_no }}</td>
+                  <td><span v-if="it.erp_product_code" class="qt-code">{{ it.erp_product_code }}</span></td>
+                  <td>
+                    {{ it.product_name }}
+                    <small v-if="Number(it.line_discount)" class="qt-doc-disc">ส่วนลด ฿{{ money(it.line_discount) }}</small>
+                  </td>
+                  <td class="r nowrap">{{ fmt(it.qty) }} {{ it.unit }}</td>
+                  <td class="r">{{ money(it.unit_price) }}</td>
+                  <td class="r strong">{{ money(it.amount) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
           <dl class="qt-sums">
             <div>
-              <dt>รวม</dt>
-              <dd>฿{{ money(current.subtotal) }}</dd>
+              <dt>รวมเป็นเงิน</dt>
+              <dd>{{ money(current.subtotal) }}</dd>
             </div>
             <div v-if="Number(current.discount)">
               <dt>ส่วนลดท้ายบิล</dt>
-              <dd>−฿{{ money(current.discount) }}</dd>
+              <dd>−{{ money(current.discount) }}</dd>
             </div>
             <div class="qt-sums-total">
-              <dt>ยอดสุทธิ</dt>
+              <dt>รวมทั้งสิ้น <small>(ราคานี้รวม VAT แล้ว)</small></dt>
               <dd>฿{{ money(current.total) }}</dd>
             </div>
           </dl>
           <p v-if="current.note" class="qt-note-view"><b>หมายเหตุ:</b> {{ current.note }}</p>
-          <p v-if="current.customer_phone" class="qt-muted">โทร {{ current.customer_phone }}</p>
         </section>
       </div>
     </template>
@@ -1284,4 +1317,231 @@ provide('quotationDraft', { form, lineAmount, subtotal, grandTotal, canSave, sav
   font-size: 22px;
   font-weight: 800;
 }
+
+/* ===== JET ERP look (same tokens as ERPPOP's erp-layout.css), scoped to this page ===== */
+.qt {
+  --jet-primary: #1585c0;
+  --jet-primary-soft: #eef4f9;
+  --jet-primary-ink: #147db5;
+  --jet-green: #168a65;
+  --jet-green-soft: #eaf7f1;
+  --jet-ink: #1d3b52;
+  --jet-muted: #627481;
+  --jet-border: #dbe7ef;
+  --jet-soft: #f7fbfe;
+  --jet-shadow: 0 12px 34px rgba(29, 59, 82, 0.08);
+  font-family: 'IBM Plex Sans Thai', 'Noto Sans Thai', 'Leelawadee UI', Tahoma, sans-serif;
+  color: var(--jet-ink);
+}
+.qt :deep(.card),
+.qt .card {
+  border: 1px solid var(--jet-border);
+  border-radius: 12px;
+  box-shadow: var(--jet-shadow);
+}
+.qt :deep(.btn.primary),
+.qt .btn.primary {
+  background: linear-gradient(135deg, #1a9bdc, #20a67a);
+  border-color: transparent;
+  color: #fff;
+}
+.qt :deep(.input),
+.qt .input {
+  border-color: var(--jet-border);
+  border-radius: 9px;
+}
+.qt :deep(.input:focus),
+.qt .input:focus {
+  border-color: var(--jet-primary);
+  box-shadow: 0 0 0 3px rgba(21, 133, 192, 0.14);
+}
+.qt-muted,
+.qt-hint {
+  color: var(--jet-muted);
+}
+.qt-step span {
+  background: var(--jet-primary);
+}
+.qt-code {
+  display: inline-block;
+  font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--jet-primary-ink);
+  background: var(--jet-primary-soft);
+  border: 1px solid #d6e6f2;
+  border-radius: 6px;
+  padding: 1px 6px;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+.qt-docno {
+  color: var(--jet-primary);
+  font-weight: 700;
+}
+.qt-rows-head {
+  background: var(--jet-soft);
+  color: var(--jet-muted);
+  border-bottom: 1px solid var(--jet-border);
+}
+.qt-row {
+  border-bottom: 1px solid var(--jet-border);
+}
+.qt-row:hover {
+  background: var(--jet-soft);
+}
+.qt-row-total {
+  color: var(--jet-ink);
+}
+.qt-unit {
+  border-color: var(--jet-primary);
+  color: var(--jet-primary);
+}
+.qt-unit:hover {
+  background: var(--jet-primary-soft);
+}
+.qt-picked {
+  background: var(--jet-primary-soft);
+  border-color: #c9deee;
+}
+.qt-result-new b {
+  color: var(--jet-primary);
+}
+
+/* Document preview, laid out like JET ERP's printed quotation */
+.qt-doc {
+  gap: 0;
+  padding: 22px 24px;
+}
+.qt-doc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 2px solid var(--jet-ink);
+}
+.qt-doc-brand {
+  display: grid;
+  gap: 2px;
+}
+.qt-doc-brand b {
+  font-size: 20px;
+  letter-spacing: 0.04em;
+  color: var(--jet-primary);
+}
+.qt-doc-brand small {
+  color: var(--jet-muted);
+}
+.qt-doc-title {
+  text-align: right;
+}
+.qt-doc-title h3 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+}
+.qt-doc-title dl {
+  margin: 0;
+  display: grid;
+  gap: 1px;
+  font-size: 13px;
+}
+.qt-doc-title dl div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.qt-doc-title dt {
+  color: var(--jet-muted);
+}
+.qt-doc-title dd {
+  margin: 0;
+  font-weight: 600;
+}
+.qt-doc-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--jet-border);
+}
+.qt-doc-label {
+  font-weight: 700;
+}
+.qt-doc-table-wrap {
+  overflow-x: auto;
+  margin: 10px 0 4px;
+}
+.qt-doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  min-width: 560px;
+}
+.qt-doc-table th {
+  background: var(--jet-soft);
+  color: var(--jet-muted);
+  font-weight: 600;
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--jet-border);
+  white-space: nowrap;
+}
+.qt-doc-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--jet-border);
+  vertical-align: top;
+}
+.qt-doc-table .r {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.qt-doc-table .c {
+  text-align: center;
+}
+.qt-doc-table .nowrap {
+  white-space: nowrap;
+}
+.qt-doc-table .strong {
+  font-weight: 700;
+}
+.qt-doc-disc {
+  display: block;
+  color: var(--jet-green);
+  font-size: 12px;
+}
+.qt-doc .qt-sums {
+  margin-left: auto;
+  width: min(100%, 340px);
+  padding-top: 8px;
+}
+.qt-doc .qt-sums-total dd {
+  color: var(--jet-green);
+}
+.qt-doc .qt-sums-total small {
+  color: var(--jet-muted);
+  font-weight: 400;
+  font-size: 11.5px;
+}
+.qt-doc .qt-note-view {
+  margin-top: 12px;
+}
+@media (max-width: 600px) {
+  .qt-doc {
+    padding: 16px;
+  }
+  .qt-doc-title {
+    text-align: left;
+  }
+  .qt-doc-title dl div {
+    justify-content: flex-start;
+  }
+}
+</style>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap');
 </style>

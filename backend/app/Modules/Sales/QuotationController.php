@@ -201,6 +201,7 @@ final class QuotationController
             'items' => DB::table('sales_quotation_items')->where('quotation_id', $quote->id)->orderBy('line_no')->get(),
             'company' => config('popstar.quotation'),
             'staffName' => $staff->name ?? '',
+            'customerCode' => $quote->erp_customer_id ? DB::table('erp_customers')->where('id', $quote->erp_customer_id)->value('erp_customer_code') : null,
             'receipt' => $request->query('size') === '80',
         ], 200, $headers);
     }
