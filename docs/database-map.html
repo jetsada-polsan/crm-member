@@ -1,0 +1,120 @@
+<title>POPSTAR Database Map</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+/* Layout: one reading column; three sections (ERP → CRM, CRM's own tables, today's addition) */
+:root{--bg:#f6f7f9;--card:#fff;--fg:#14202e;--muted:#5b6878;--line:#dfe4ea;--erp:#b45309;--erp-bg:#fff4e5;--crm:#1d4ed8;--crm-bg:#eaf1ff;--new:#047857;--new-bg:#e6f7ef;
+--sans:'IBM Plex Sans Thai',system-ui,sans-serif;--mono:'IBM Plex Mono',ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f141b;--card:#171e27;--fg:#e6ebf1;--muted:#97a3b2;--line:#2a3440;--erp:#f5a524;--erp-bg:#2e2412;--crm:#7aa7ff;--crm-bg:#172440;--new:#4ade9b;--new-bg:#11301f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f141b;--card:#171e27;--fg:#e6ebf1;--muted:#97a3b2;--line:#2a3440;--erp:#f5a524;--erp-bg:#2e2412;--crm:#7aa7ff;--crm-bg:#172440;--new:#4ade9b;--new-bg:#11301f;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:15px;line-height:1.6}
+.wrap{max-width:960px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:32px}
+h1{font-size:28px;margin:0;text-wrap:balance}h2{font-size:20px;margin:0 0 4px}p{margin:0}
+.lead{color:var(--muted);max-width:65ch}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-weight:600}
+.pill{padding:6px 12px;border-radius:8px;font-size:14px}
+.erp{background:var(--erp-bg);color:var(--erp)}.crm{background:var(--crm-bg);color:var(--crm)}.new{background:var(--new-bg);color:var(--new)}
+.arrow{color:var(--muted)}
+section{display:grid;gap:12px}
+.tw{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse;min-width:620px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;letter-spacing:.04em;color:var(--muted);font-weight:600}
+tr:last-child td{border-bottom:0}
+code{font-family:var(--mono);font-size:13px}
+td code{white-space:nowrap}
+.src code{color:var(--erp)}
+.group td{background:var(--bg);font-weight:700;font-size:13px;color:var(--muted)}
+.stats{display:flex;flex-wrap:wrap;gap:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;min-width:140px}
+.stat b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
+.stat span{color:var(--muted);font-size:13px}
+.note{color:var(--muted);font-size:13px}
+</style>
+
+<div class="wrap">
+  <header style="display:grid;gap:8px">
+    <h1>ฐานข้อมูล POPSTAR CRM</h1>
+    <p class="lead">หน้านี้สรุปว่า CRM ดึงอะไรมาจาก ERP (BPLUS บนเครื่อง 201) ระบบเราเก็บข้อมูลไว้ในตารางไหนบ้าง และวันนี้เพิ่มอะไรเข้าไป</p>
+    <div class="flow"><span class="pill erp">BPLUS (SQL Server)</span><span class="arrow">→ sync-agent ส่งข้อมูลมา →</span><span class="pill crm">CRM (PostgreSQL)</span></div>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><b>13</b><span>ตารางที่รับข้อมูลจาก ERP</span></div>
+    <div class="stat"><b>27</b><span>ตารางของ CRM เอง</span></div>
+    <div class="stat"><b>8</b><span>ตารางระบบ Laravel</span></div>
+    <div class="stat"><b>2</b><span>ตารางที่เพิ่มวันนี้</span></div>
+  </div>
+
+  <section>
+    <div><h2>1. ข้อมูลที่ดึงมาจาก ERP</h2>
+    <p class="lead">ข้อมูลไหลทางเดียวจาก ERP มาที่ CRM ตารางพวกนี้เป็นสำเนา ระบบเราไม่เขียนกลับไปที่ ERP และทุกรอบ sync จะอัปเดตข้อมูลตามของจริงใน BPLUS</p></div>
+    <div class="tw"><table>
+      <thead><tr><th>ตารางใน CRM</th><th>เก็บอะไร</th><th>ดึงจากตาราง BPLUS</th></tr></thead>
+      <tbody>
+        <tr><td><code>erp_customers</code></td><td>ลูกค้าหรือร้านค้า ได้แก่ รหัส ชื่อ ที่อยู่ เบอร์โทร เซลส์ประจำ และวงเงิน</td><td class="src"><code>ARFILE</code> <code>ARADDRESS</code> <code>ARCONTACT</code> <code>ARCONDITION</code> <code>ARSUMMARY</code> <code>ADDRBOOK</code> <code>CONTACT</code></td></tr>
+        <tr><td><code>erp_products</code></td><td>สินค้า ได้แก่ รหัส ชื่อ หมวด และหน่วย (รูปสินค้าเพิ่มที่ CRM)</td><td class="src"><code>SKUMASTER</code> <code>ICCAT</code> <code>UOFQTY</code></td></tr>
+        <tr><td><code>erp_product_prices</code></td><td>ราคาขายจากสมุดราคาเบอร์ 0 แยกตามหน่วยและบาร์โค้ด</td><td class="src"><code>ARPLU</code> <code>ARPRICETAB</code> <code>GOODSMASTER</code> <code>SKUMASTER</code> <code>UOFQTY</code></td></tr>
+        <tr><td><code>erp_price_snapshots</code></td><td>บันทึกว่า sync ราคาล่าสุดเมื่อไรและได้กี่แถว</td><td class="src">สร้างตอน sync</td></tr>
+        <tr><td><code>erp_sales_invoices</code></td><td>หัวบิลขายและใบจอง ได้แก่ เลขที่ วันที่ ลูกค้า เซลส์ และยอดเงิน</td><td class="src"><code>DOCINFO</code> <code>TRANSTKH</code> <code>ARDETAIL</code> <code>AROE</code> <code>DOCTYPE</code> <code>BRANCH</code></td></tr>
+        <tr><td><code>erp_sales_items</code></td><td>รายการสินค้าในแต่ละบิล</td><td class="src"><code>TRANSTKD</code> <code>TRANSTKH</code> <code>SKUMASTER</code> <code>ICCAT</code></td></tr>
+        <tr><td><code>erp_salespersons</code></td><td>พนักงานขาย ทีม เขต และสายงาน</td><td class="src"><code>SALESMAN</code> <code>SLTEAM</code> <code>SLAREA</code> <code>SLLINE</code></td></tr>
+        <tr><td><code>erp_members</code></td><td>สมาชิกและแต้มฝั่ง ERP</td><td class="src"><code>MEMBER</code> <code>MBPOINT</code> <code>MBTYPE</code></td></tr>
+        <tr><td><code>erp_sync_cursors</code> <code>sync_runs</code> <code>sync_batches</code> <code>sync_errors</code></td><td>ตำแหน่งที่ sync ถึงแล้ว ประวัติแต่ละรอบ และข้อผิดพลาด</td><td class="src">สร้างตอน sync</td></tr>
+        <tr><td><code>erp_price_sync_control</code></td><td>คิวคำขอให้ sync ราคาใหม่ (ปุ่มใน CRM)</td><td class="src">CRM ↔ agent</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">ไฟล์ query อยู่ที่ <code>sync-agent/queries/</code> และ <code>sync-agent/sync-price-book-0.ps1</code></p>
+  </section>
+
+  <section>
+    <div><h2>2. ตารางของ CRM เอง</h2>
+    <p class="lead">ข้อมูลกลุ่มนี้เกิดในระบบเราเอง ERP ไม่มีข้อมูลพวกนี้</p></div>
+    <div class="tw"><table>
+      <thead><tr><th>ตาราง</th><th>เก็บอะไร</th></tr></thead>
+      <tbody>
+        <tr class="group"><td colspan="2">ลูกค้าและงานขาย</td></tr>
+        <tr><td><code>crm_customer_masters</code></td><td>ทะเบียนร้านกลาง ใช้รวมร้านจาก ERP กับร้านใหม่ที่ยังไม่มีรหัส</td></tr>
+        <tr><td><code>customer_match_candidates</code></td><td>คู่ร้านที่ระบบเดาว่าน่าจะเป็นร้านเดียวกัน รอคนยืนยัน</td></tr>
+        <tr><td><code>crm_leads</code> <code>crm_lead_photos</code></td><td>ร้านใหม่หรือว่าที่ลูกค้า พร้อมรูป</td></tr>
+        <tr><td><code>crm_customer_locations</code></td><td>หมุด GPS ของร้าน</td></tr>
+        <tr><td><code>crm_customer_visits</code> <code>crm_visit_photos</code></td><td>บันทึกการเข้าพบร้านและรูปหลักฐาน</td></tr>
+        <tr><td><code>crm_visit_plans</code> <code>crm_visit_plan_stops</code></td><td>แผนออกตลาดและร้านที่จะแวะในแต่ละวัน</td></tr>
+        <tr><td><code>crm_follow_up_tasks</code></td><td>งานติดตามผล</td></tr>
+        <tr><td><code>crm_sales_targets</code></td><td>เป้ายอดขายของเซลส์</td></tr>
+        <tr><td><code>erp_product_size_segments</code></td><td>กลุ่มขนาดสินค้าที่ใช้ในรายงาน</td></tr>
+        <tr class="group"><td colspan="2">สมาชิกและแต้ม</td></tr>
+        <tr><td><code>member_accounts</code></td><td>บัญชีสมาชิก</td></tr>
+        <tr><td><code>member_erp_links</code></td><td>สมาชิกคนไหนเป็นเจ้าของร้านไหนใน ERP (ยืนยันแล้วหรือยัง)</td></tr>
+        <tr><td><code>member_line_accounts</code></td><td>LINE ของสมาชิกที่ผูกไว้</td></tr>
+        <tr><td><code>member_verification_requests</code></td><td>คำขอยืนยันตัวตน</td></tr>
+        <tr><td><code>loyalty_rules</code></td><td>กติกาการให้แต้ม</td></tr>
+        <tr><td><code>loyalty_points_ledger</code></td><td>สมุดแต้ม ทุกครั้งที่ได้หรือใช้แต้มจะเป็นหนึ่งแถว ยอดคงเหลือคือผลรวม</td></tr>
+        <tr><td><code>loyalty_rewards</code></td><td>ของรางวัล แต้มที่ใช้ และสต็อก</td></tr>
+        <tr><td><code>loyalty_redemptions</code></td><td>รายการแลกของรางวัลและรหัสคูปอง</td></tr>
+        <tr class="group"><td colspan="2">LINE</td></tr>
+        <tr><td><code>line_chat_threads</code> <code>line_chat_messages</code></td><td>ห้องแชท LINE OA และข้อความ</td></tr>
+        <tr><td><code>line_webhook_events</code></td><td>เหตุการณ์ที่ LINE ส่งมา (กันประมวลผลซ้ำ)</td></tr>
+        <tr><td><code>line_link_tokens</code></td><td>รหัสชั่วคราวสำหรับผูก LINE</td></tr>
+        <tr class="group"><td colspan="2">ผู้ใช้และระบบ</td></tr>
+        <tr><td><code>staff_users</code></td><td>พนักงานที่ล็อกอิน CRM และสิทธิ์</td></tr>
+        <tr><td><code>crm_audit_logs</code></td><td>ประวัติว่าใครแก้อะไรเมื่อไร</td></tr>
+        <tr><td><code>crm_platform_settings</code></td><td>ค่าตั้งระบบ เช่น LINE token</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">ตารางระบบ Laravel ได้แก่ <code>users</code> <code>sessions</code> <code>cache</code> <code>cache_locks</code> <code>jobs</code> <code>job_batches</code> <code>failed_jobs</code> <code>password_reset_tokens</code></p>
+  </section>
+
+  <section>
+    <div><h2>3. เพิ่มวันนี้: ใบเสนอราคา</h2>
+    <p class="lead">ระบบเดิมไม่มีที่เก็บใบเสนอราคา จึงเพิ่มตารางใหม่ 2 ตาราง ตารางเดิมไม่มีการแก้ไข ใบเสนอราคาอยู่ใน CRM อย่างเดียว ไม่ส่งเข้า ERP ตอนเลือกสินค้าจะใช้ราคาจาก <code>erp_product_prices</code> เป็นค่าเริ่มต้นเท่านั้น</p></div>
+    <div class="tw"><table>
+      <thead><tr><th>ตาราง</th><th>เก็บอะไร</th><th>เชื่อมกับ</th></tr></thead>
+      <tbody>
+        <tr><td><span class="pill new"><code>sales_quotations</code></span></td><td>หัวใบ ได้แก่ เลขที่ QT-ปปดด-#### ลูกค้า ยอดรวม ส่วนลด วันยืนราคา รหัสลิงก์แชร์ 40 ตัว วันที่ยกเลิกลิงก์ และจำนวนครั้งที่ลูกค้าเปิดดู</td><td><code>staff_users</code> (คนออกใบ)<br><code>erp_customers</code> (ร้าน ไม่บังคับ)</td></tr>
+        <tr><td><span class="pill new"><code>sales_quotation_items</code></span></td><td>รายการสินค้า ได้แก่ รหัส ชื่อ หน่วย จำนวน ราคาต่อหน่วย ส่วนลด และยอดรวมบรรทัด</td><td><code>sales_quotations</code></td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">สถานะ: เขียนโค้ดและ commit แล้ว (9263406) แต่ตารางยังไม่ถูกสร้างในฐานข้อมูลจริงจนกว่าจะรัน <code>php artisan migrate --force</code></p>
+  </section>
+</div>
