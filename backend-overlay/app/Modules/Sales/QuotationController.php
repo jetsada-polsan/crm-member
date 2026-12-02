@@ -58,6 +58,7 @@ final class QuotationController
                 'address' => config('popstar.quotation.company_address'),
                 'tax_id' => config('popstar.quotation.company_tax_id'),
                 'phone' => config('popstar.quotation.company_phone'),
+                'logo_url' => config('popstar.quotation.company_logo_url'),
             ],
             'items' => DB::table('sales_quotation_items')->where('quotation_id', $id)->orderBy('line_no')->get(),
         ]);

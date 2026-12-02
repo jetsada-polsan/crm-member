@@ -63,15 +63,15 @@ tfoot td{border-bottom:0;font-weight:700}
 <div class="page">
     <div class="run">
         <span class="mini">
-            <svg class="logo" width="22" height="22" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#19b7e8"/><stop offset="1" stop-color="#1256bd"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="17" fill="url(#lg1)"/><path fill="#fff" d="M18 15h16c9 0 14 4.4 14 12.3S43 40 34 40h-6v10H18zm10 8v9h5.4c3.4 0 5.3-1.6 5.3-4.5S36.8 23 33.4 23z"/><path fill="#ffd45a" d="m49 9 1.5 3.1 3.5.5-2.5 2.4.6 3.4-3.1-1.6-3.1 1.6.6-3.4-2.5-2.4 3.5-.5z"/></svg>
+            @if ($company['company_logo_url'] ?? null)<img class="logo" src="{{ $company['company_logo_url'] }}" alt="" style="height:22px;max-width:70px;object-fit:contain">@else<svg class="logo" width="22" height="22" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#19b7e8"/><stop offset="1" stop-color="#1256bd"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="17" fill="url(#lg1)"/><path fill="#fff" d="M18 15h16c9 0 14 4.4 14 12.3S43 40 34 40h-6v10H18zm10 8v9h5.4c3.4 0 5.3-1.6 5.3-4.5S36.8 23 33.4 23z"/><path fill="#ffd45a" d="m49 9 1.5 3.1 3.5.5-2.5 2.4.6 3.4-3.1-1.6-3.1 1.6.6-3.4-2.5-2.4 3.5-.5z"/></svg>@endif
             {{ $companyName }}
         </span>
-        <span>{{ $companyName }} · ใบเสนอราคา {{ $quote->quote_no }} · {{ $created->format('d/m/Y H:i') }}</span>
+        <span>ใบเสนอราคา {{ $quote->quote_no }} · {{ $created->format('d/m/Y H:i') }}</span>
     </div>
 
     <div class="head">
         <div class="company">
-            <svg class="logo" width="54" height="54" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#19b7e8"/><stop offset="1" stop-color="#1256bd"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="17" fill="url(#lg2)"/><path fill="#fff" d="M18 15h16c9 0 14 4.4 14 12.3S43 40 34 40h-6v10H18zm10 8v9h5.4c3.4 0 5.3-1.6 5.3-4.5S36.8 23 33.4 23z"/><path fill="#ffd45a" d="m49 9 1.5 3.1 3.5.5-2.5 2.4.6 3.4-3.1-1.6-3.1 1.6.6-3.4-2.5-2.4 3.5-.5z"/></svg>
+            @if ($company['company_logo_url'] ?? null)<img class="logo" src="{{ $company['company_logo_url'] }}" alt="" style="max-height:56px;max-width:150px;object-fit:contain">@else<svg class="logo" width="54" height="54" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#19b7e8"/><stop offset="1" stop-color="#1256bd"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="17" fill="url(#lg2)"/><path fill="#fff" d="M18 15h16c9 0 14 4.4 14 12.3S43 40 34 40h-6v10H18zm10 8v9h5.4c3.4 0 5.3-1.6 5.3-4.5S36.8 23 33.4 23z"/><path fill="#ffd45a" d="m49 9 1.5 3.1 3.5.5-2.5 2.4.6 3.4-3.1-1.6-3.1 1.6.6-3.4-2.5-2.4 3.5-.5z"/></svg>@endif
             <div>
                 <div class="cname">{{ $companyName }}</div>
                 @if ($company['company_address'])<div class="muted">{{ $company['company_address'] }}</div>@endif

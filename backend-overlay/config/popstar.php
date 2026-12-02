@@ -21,6 +21,7 @@ return [
         'company_address' => env('QUOTE_COMPANY_ADDRESS', ''),
         'company_tax_id' => env('QUOTE_COMPANY_TAX_ID', ''),
         'company_phone' => env('QUOTE_COMPANY_PHONE', ''),
+        'company_logo_url' => env('QUOTE_COMPANY_LOGO_URL', ''),
         'valid_days' => (int) env('QUOTE_VALID_DAYS', 7),
         'vat_rate' => 7,
     ],

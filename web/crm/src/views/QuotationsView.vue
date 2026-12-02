@@ -106,7 +106,7 @@
       <article v-else class="card qt-doc">
         <header class="qt-doc-head">
           <div class="qt-doc-company">
-            <img src="/favicon.svg" alt="" class="qt-doc-logo" />
+            <img :src="current.company?.logo_url || '/favicon.svg'" alt="" class="qt-doc-logo" />
             <div>
               <div class="qt-doc-name">{{ current.company?.name || 'POPSTAR' }}</div>
               <div v-if="current.company?.address" class="qt-doc-sub">{{ current.company.address }}</div>
@@ -439,9 +439,16 @@ watch(
   { immediate: true }
 );
 
+const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+/**
+ * Phones open the LINE app's share screen. On a PC that link only offers to
+ * download LINE, so use LINE's web share page, which works in any browser.
+ */
 function lineShareUrl(q) {
-  const text = `ใบเสนอราคา ${q.quote_no}\n${q.customer_name}\nยอดรวม ฿${money(q.total)}\n${q.share_url}`;
-  return `https://line.me/R/share?text=${encodeURIComponent(text)}`;
+  const text = `ใบเสนอราคา ${q.quote_no}\n${q.customer_name}\nยอดรวม ฿${money(q.total)}`;
+  if (isPhone) return `https://line.me/R/share?text=${encodeURIComponent(`${text}\n${q.share_url}`)}`;
+  return `https://social-plugins.line.me/lineit/share?url=${encodeURIComponent(q.share_url)}&text=${encodeURIComponent(text)}`;
 }
 async function copyLink() {
   try {
@@ -863,8 +870,9 @@ const hhmm = (d) => (d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digi
   min-width: 0;
 }
 .qt-doc-logo {
-  width: 52px;
-  height: 52px;
+  max-width: 150px;
+  max-height: 56px;
+  object-fit: contain;
   flex: none;
 }
 .qt-doc-name {
