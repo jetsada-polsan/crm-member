@@ -26,7 +26,8 @@ class SalesQuotationTest extends TestCase
             ],
         ])->assertCreated();
 
-        $created->assertJsonPath('total', 185)->assertJsonPath('status', 'active');
+        $created->assertJsonPath('total', 185)->assertJsonPath('status', 'active')->assertJsonPath('staff_name', 'sales@example.test');
+        $this->actingAs($sales, 'staff')->getJson('/api/crm/quotations')->assertJsonPath('quotations.0.items_count', 2);
         $this->assertMatchesRegularExpression('/^QT-\d{4}-0001$/', $created->json('quote_no'));
         $path = parse_url($created->json('share_url'), PHP_URL_PATH);
         $this->assertMatchesRegularExpression('#^/api/q/[A-Za-z0-9]{40}$#', $path);

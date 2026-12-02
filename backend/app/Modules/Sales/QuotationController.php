@@ -25,9 +25,14 @@ final class QuotationController
         $quotes = $this->visibleQuotes($user)
             ->orderByDesc('q.id')
             ->limit(100)
-            ->get(['q.id', 'q.quote_no', 'q.customer_name', 'q.total', 'q.valid_until', 'q.revoked_at', 'q.view_count', 'q.last_viewed_at', 'q.created_at', 'q.share_token']);
+            ->select(['q.id', 'q.quote_no', 'q.customer_name', 'q.total', 'q.valid_until', 'q.revoked_at', 'q.view_count', 'q.last_viewed_at', 'q.created_at', 'q.share_token'])
+            ->selectSub(DB::table('sales_quotation_items as i')->selectRaw('count(*)')->whereColumn('i.quotation_id', 'q.id'), 'items_count')
+            ->get();
 
-        return response()->json(['quotations' => $quotes->map(fn (object $q): array => $this->summary($q, $request))->values()]);
+        return response()->json(['quotations' => $quotes->map(fn (object $q): array => [
+            ...$this->summary($q, $request),
+            'items_count' => (int) $q->items_count,
+        ])->values()]);
     }
 
     public function show(Request $request, int $id): JsonResponse
@@ -47,6 +52,13 @@ final class QuotationController
             'subtotal' => (float) $quote->subtotal,
             'discount' => (float) $quote->discount,
             'can_send_line' => $this->lineUserIdFor($quote) !== null,
+            'staff_name' => DB::table('staff_users')->where('id', $quote->staff_user_id)->value('name'),
+            'company' => [
+                'name' => config('popstar.quotation.company_name'),
+                'address' => config('popstar.quotation.company_address'),
+                'tax_id' => config('popstar.quotation.company_tax_id'),
+                'phone' => config('popstar.quotation.company_phone'),
+            ],
             'items' => DB::table('sales_quotation_items')->where('quotation_id', $id)->orderBy('line_no')->get(),
         ]);
     }
@@ -102,7 +114,8 @@ final class QuotationController
         $id = DB::transaction(function () use ($data, $user, $lines, $subtotal, $discount, $validDays): int {
             $now = now();
             $prefix = 'QT-'.$now->format('ym').'-';
-            $last = DB::table('sales_quotations')->where('quote_no', 'like', $prefix.'%')->lockForUpdate()->max('quote_no');
+            $this->lockQuoteNumbering();
+            $last = DB::table('sales_quotations')->where('quote_no', 'like', $prefix.'%')->max('quote_no');
             $next = $last ? ((int) substr($last, strlen($prefix))) + 1 : 1;
 
             $id = DB::table('sales_quotations')->insertGetId([
@@ -204,6 +217,17 @@ final class QuotationController
             'customerCode' => $quote->erp_customer_id ? DB::table('erp_customers')->where('id', $quote->erp_customer_id)->value('erp_customer_code') : null,
             'receipt' => $request->query('size') === '80',
         ], 200, $headers);
+    }
+
+    /**
+     * Serializes quote numbering until the surrounding transaction ends.
+     * PostgreSQL rejects FOR UPDATE on an aggregate such as max(), so a transaction-scoped advisory lock is used instead.
+     */
+    private function lockQuoteNumbering(): void
+    {
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement('SELECT pg_advisory_xact_lock(?)', [crc32('sales_quotations.quote_no')]);
+        }
     }
 
     private function staff(): object
