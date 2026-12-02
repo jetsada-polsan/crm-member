@@ -72,9 +72,9 @@
       <div class="qt-actions">
         <button type="button" class="btn" @click="router.push({ name: 'quotations' })">← กลับ</button>
         <template v-if="current">
-          <a class="btn primary" :href="current.share_url" target="_blank" rel="noopener">🖨 พิมพ์ใบเสนอราคา</a>
+          <button type="button" class="btn primary" @click="printDoc">🖨 พิมพ์ใบเสนอราคา (A4)</button>
           <template v-if="current.status === 'active'">
-            <a class="btn qt-line" :href="lineShareUrl(current)" target="_blank" rel="noopener">ส่งทาง LINE</a>
+            <button type="button" class="btn qt-line" @click="shareLine">ส่งทาง LINE</button>
             <button
               v-if="current.can_send_line && !isExecutive"
               type="button"
@@ -103,90 +103,22 @@
       </div>
 
       <SkeletonBlock v-if="!current" variant="card" />
-      <article v-else class="card qt-doc">
-        <header class="qt-doc-head">
-          <div class="qt-doc-company">
-            <img :src="current.company?.logo_url || '/favicon.svg'" alt="" class="qt-doc-logo" />
-            <div>
-              <div class="qt-doc-name">{{ current.company?.name || 'POPSTAR' }}</div>
-              <div v-if="current.company?.address" class="qt-doc-sub">{{ current.company.address }}</div>
-              <div v-if="current.company?.tax_id || current.company?.phone" class="qt-doc-sub">
-                <template v-if="current.company.tax_id">เลขประจำตัวผู้เสียภาษี {{ current.company.tax_id }}</template>
-                <template v-if="current.company.tax_id && current.company.phone"> · </template>
-                <template v-if="current.company.phone">โทร {{ current.company.phone }}</template>
-              </div>
-            </div>
-          </div>
-          <div class="qt-doc-title">
-            <h2>ใบเสนอราคา</h2>
-            <div>
-              เลขที่: <b>{{ current.quote_no }}</b>
-            </div>
-            <div>วันที่: {{ thaiDateLong(current.created_at) }}</div>
-            <div>ยืนราคาถึง: {{ thaiDateLong(current.valid_until) }}</div>
-          </div>
-        </header>
-
-        <div class="qt-doc-to">
-          <div>
-            <b>เรียน:</b> {{ current.customer_name
-            }}<template v-if="current.erp_customer_code"> ({{ current.erp_customer_code }})</template>
-          </div>
-          <div v-if="current.customer_address" class="qt-doc-sub">{{ current.customer_address }}</div>
-          <div v-if="current.customer_phone" class="qt-doc-sub">โทร {{ current.customer_phone }}</div>
-          <div v-if="current.staff_name" class="qt-doc-sub">พนักงานขาย: {{ current.staff_name }}</div>
-        </div>
-
-        <div class="qt-doc-scroll">
-          <table class="qt-doc-table">
-            <thead>
-              <tr>
-                <th class="c">ลำดับ</th>
-                <th>รหัส</th>
-                <th>รายการ</th>
-                <th>หน่วย</th>
-                <th class="r">จำนวน</th>
-                <th class="r">ราคา/หน่วย</th>
-                <th class="r">จำนวนเงิน</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="it in current.items || []" :key="it.line_no">
-                <td class="c">{{ it.line_no }}</td>
-                <td class="b">{{ it.erp_product_code || '-' }}</td>
-                <td>
-                  {{ it.product_name }}
-                  <div v-if="Number(it.line_discount)" class="qt-doc-sub">ส่วนลด {{ money(it.line_discount) }}</div>
-                </td>
-                <td>{{ it.unit || '-' }}</td>
-                <td class="r">{{ money(it.qty) }}</td>
-                <td class="r">{{ money(it.unit_price) }}</td>
-                <td class="r b">{{ money(it.amount) }}</td>
-              </tr>
-            </tbody>
-            <tfoot>
-              <tr v-if="Number(current.discount)">
-                <td colspan="6" class="r">ส่วนลดท้ายบิล</td>
-                <td class="r">-{{ money(current.discount) }}</td>
-              </tr>
-              <tr class="qt-doc-total">
-                <td colspan="6" class="r">รวมทั้งสิ้น (ราคานี้รวม VAT แล้ว)</td>
-                <td class="r">฿{{ money(current.total) }}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-
-        <p v-if="current.note" class="qt-doc-note">หมายเหตุ: {{ current.note }}</p>
-        <p class="qt-doc-sub qt-doc-seen">
+      <template v-else>
+        <p class="qt-seen">
           {{ current.view_count ? `ลูกค้าเปิดดูลิงก์แล้ว ${current.view_count} ครั้ง` : 'ลูกค้ายังไม่เปิดดูลิงก์' }}
+          · ยืนราคาถึง {{ thaiDateLong(current.valid_until) }}
         </p>
-
-        <div class="qt-doc-sign">
-          <div><span></span>ผู้เสนอราคา</div>
-          <div><span></span>ผู้อนุมัติสั่งซื้อ (ลูกค้า)</div>
-        </div>
-      </article>
+        <!-- The same A4 page the customer and the printer get, so what staff see is what is sent. -->
+        <iframe
+          ref="docFrame"
+          :key="current.id"
+          class="qt-paper"
+          :src="current.share_url + '?embed=1'"
+          :style="{ height: frameHeight }"
+          :title="`ใบเสนอราคา ${current.quote_no}`"
+          @load="fitFrame"
+        ></iframe>
+      </template>
     </template>
 
     <!-- ================= Create ================= -->
@@ -386,7 +318,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
 import PageHeader from '../../../shared/components/PageHeader.vue';
@@ -439,16 +371,52 @@ watch(
   { immediate: true }
 );
 
+const docFrame = ref(null);
+const frameHeight = ref('1180px');
+
+/** Grows the frame to the page's full height so the A4 sheet never scrolls inside the CRM. */
+function fitFrame() {
+  try {
+    const doc = docFrame.value?.contentDocument;
+    if (doc) frameHeight.value = `${doc.documentElement.scrollHeight + 4}px`;
+  } catch {
+    // Cross-origin frame: keep the default height.
+  }
+}
+window.addEventListener('resize', fitFrame);
+onBeforeUnmount(() => window.removeEventListener('resize', fitFrame));
+
+/** Prints the embedded A4 page; falls back to opening it in a new tab. */
+function printDoc() {
+  try {
+    docFrame.value.contentWindow.focus();
+    docFrame.value.contentWindow.print();
+  } catch {
+    window.open(current.value.share_url, '_blank', 'noopener');
+  }
+}
+
 const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 /**
- * Phones open the LINE app's share screen. On a PC that link only offers to
- * download LINE, so use LINE's web share page, which works in any browser.
+ * Phones: LINE's share link opens the app with the message ready to send.
+ * PC/Mac: LINE has no share link for the desktop app (line.me/R/share only offers a download there),
+ * so copy the message and open the installed LINE app; the user pastes it into the chat.
  */
-function lineShareUrl(q) {
-  const text = `ใบเสนอราคา ${q.quote_no}\n${q.customer_name}\nยอดรวม ฿${money(q.total)}`;
-  if (isPhone) return `https://line.me/R/share?text=${encodeURIComponent(`${text}\n${q.share_url}`)}`;
-  return `https://social-plugins.line.me/lineit/share?url=${encodeURIComponent(q.share_url)}&text=${encodeURIComponent(text)}`;
+async function shareLine() {
+  const q = current.value;
+  const text = `ใบเสนอราคา ${q.quote_no}\n${q.customer_name}\nยอดรวม ฿${money(q.total)}\n${q.share_url}`;
+  if (isPhone) {
+    window.location.href = `https://line.me/R/share?text=${encodeURIComponent(text)}`;
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success('คัดลอกข้อความแล้ว', 'กำลังเปิด LINE เลือกแชทลูกค้า แล้วกด ⌘V (Mac) หรือ Ctrl+V (Windows) เพื่อวาง');
+  } catch {
+    toast.info('คัดลอกข้อความนี้ไปวางใน LINE', text);
+  }
+  window.location.href = 'line://';
 }
 async function copyLink() {
   try {
@@ -848,125 +816,18 @@ const hhmm = (d) => (d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digi
 .qt-cancel {
   color: var(--red);
 }
-.qt-doc {
-  max-width: 900px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 28px 32px;
-  color: #0f172a;
-}
-.qt-doc-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-  border: 2px solid #0f172a;
-  padding: 12px 14px;
-}
-.qt-doc-company {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  min-width: 0;
-}
-.qt-doc-logo {
-  max-width: 150px;
-  max-height: 56px;
-  object-fit: contain;
-  flex: none;
-}
-.qt-doc-name {
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-}
-.qt-doc-sub {
+.qt-seen {
+  margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-.qt-doc-title {
-  text-align: right;
   font-size: 13px;
-  line-height: 1.6;
-  white-space: nowrap;
 }
-.qt-doc-title h2 {
-  margin: 0 0 2px;
-  font-size: 22px;
-  font-weight: 800;
-}
-.qt-doc-to {
-  padding: 14px 0 10px;
-  border-bottom: 1px solid var(--border);
-  font-size: 14px;
-}
-.qt-doc-scroll {
-  overflow-x: auto;
-}
-.qt-doc-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-top: 10px;
-  font-size: 13.5px;
-}
-.qt-doc-table th {
-  text-align: left;
-  font-weight: 700;
-  font-size: 12.5px;
-  padding: 8px;
-  border-top: 1px solid #0f172a;
-  border-bottom: 1px solid #0f172a;
-  white-space: nowrap;
-}
-.qt-doc-table th.r {
-  text-align: right;
-}
-.qt-doc-table th.c {
-  text-align: center;
-}
-.qt-doc-table td {
-  padding: 8px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: top;
-}
-.qt-doc-table tfoot td {
-  border-bottom: 0;
-  font-weight: 600;
-}
-.qt-doc-total td {
-  border-top: 1px solid #0f172a;
-  border-bottom: 2px solid #0f172a !important;
-  font-weight: 800 !important;
-  font-size: 15px;
-}
-.qt-doc-total td:last-child {
-  color: #16a34a;
-  font-size: 17px;
-  white-space: nowrap;
-}
-.qt-doc-note {
-  margin: 12px 0 0;
-  font-size: 13.5px;
-}
-.qt-doc-seen {
-  margin: 6px 0 0;
-}
-.qt-doc-sign {
-  display: flex;
-  justify-content: space-around;
-  gap: 24px;
-  margin-top: 56px;
-  font-size: 13px;
-  text-align: center;
-}
-.qt-doc-sign div {
-  width: 40%;
-}
-.qt-doc-sign span {
+.qt-paper {
   display: block;
-  border-top: 1px dashed #64748b;
-  margin-bottom: 6px;
+  width: 100%;
+  min-height: 600px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #e5e7eb;
 }
 
 /* ---------- Create form ---------- */
@@ -1331,16 +1192,6 @@ const hhmm = (d) => (d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digi
   .qt-actions > * {
     flex: 1 1 calc(50% - 8px);
   }
-  .qt-doc {
-    padding: 16px 14px;
-  }
-  .qt-doc-head {
-    flex-direction: column;
-  }
-  .qt-doc-title {
-    text-align: left;
-  }
-
   .qt-span-7,
   .qt-span-6,
   .qt-span-5 {

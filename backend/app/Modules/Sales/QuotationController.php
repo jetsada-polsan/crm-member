@@ -51,6 +51,7 @@ final class QuotationController
             'note' => $quote->note,
             'subtotal' => (float) $quote->subtotal,
             'discount' => (float) $quote->discount,
+            ...self::vatBreakdown((float) $quote->total),
             'can_send_line' => $this->lineUserIdFor($quote) !== null,
             'staff_name' => DB::table('staff_users')->where('id', $quote->staff_user_id)->value('name'),
             'company' => [
@@ -193,20 +194,29 @@ final class QuotationController
 
     /**
      * Read-only page behind the share link; no login, no CRM navigation, never indexed.
+     *
+     * With ?embed=1 a signed-in staff member who can see the quote gets the same A4 page inside the CRM:
+     * it is not counted as a customer view and stays readable after the quote expires or is cancelled.
      */
     public function publicView(Request $request, string $token): Response
     {
         $headers = ['X-Robots-Tag' => 'noindex, nofollow', 'Referrer-Policy' => 'no-referrer', 'Cache-Control' => 'private, no-store'];
         $quote = strlen($token) === 40 ? DB::table('sales_quotations')->where('share_token', $token)->first() : null;
-        if (! $quote || $quote->revoked_at || now()->startOfDay()->gt($quote->valid_until)) {
+        $viewer = Auth::guard('staff')->user();
+        $staffPreview = $quote && $viewer && $request->boolean('embed')
+            && $this->visibleQuotes($viewer)->where('q.id', $quote->id)->exists();
+
+        if (! $quote || (! $staffPreview && ($quote->revoked_at || now()->startOfDay()->gt($quote->valid_until)))) {
             return response()->view('quotations.unavailable', ['expired' => (bool) $quote], $quote ? 410 : 404, $headers);
         }
 
-        DB::table('sales_quotations')->where('id', $quote->id)->update([
-            'view_count' => DB::raw('view_count + 1'),
-            'first_viewed_at' => $quote->first_viewed_at ?? now(),
-            'last_viewed_at' => now(),
-        ]);
+        if (! $staffPreview) {
+            DB::table('sales_quotations')->where('id', $quote->id)->update([
+                'view_count' => DB::raw('view_count + 1'),
+                'first_viewed_at' => $quote->first_viewed_at ?? now(),
+                'last_viewed_at' => now(),
+            ]);
+        }
 
         $staff = DB::table('staff_users')->where('id', $quote->staff_user_id)->first(['name']);
 
@@ -217,7 +227,26 @@ final class QuotationController
             'staffName' => $staff->name ?? '',
             'customerCode' => $quote->erp_customer_id ? DB::table('erp_customers')->where('id', $quote->erp_customer_id)->value('erp_customer_code') : null,
             'receipt' => $request->query('size') === '80',
+            'embed' => $staffPreview,
         ], 200, $headers);
+    }
+
+    /**
+     * Prices already include VAT, so the tax is backed out of the total for the printed breakdown.
+     *
+     * @return array{vat_rate: float, before_vat: float, vat: float, total_text: string}
+     */
+    public static function vatBreakdown(float $total): array
+    {
+        $rate = (float) config('popstar.quotation.vat_rate', 7);
+        $vat = round($total * $rate / (100 + $rate), 2);
+
+        return [
+            'vat_rate' => $rate,
+            'before_vat' => round($total - $vat, 2),
+            'vat' => $vat,
+            'total_text' => ThaiBahtText::convert($total),
+        ];
     }
 
     /**

@@ -26,7 +26,8 @@ class SalesQuotationTest extends TestCase
             ],
         ])->assertCreated();
 
-        $created->assertJsonPath('total', 185)->assertJsonPath('status', 'active')->assertJsonPath('staff_name', 'sales@example.test');
+        $created->assertJsonPath('total', 185)->assertJsonPath('status', 'active')->assertJsonPath('staff_name', 'sales@example.test')
+            ->assertJsonPath('vat', 12.1)->assertJsonPath('before_vat', 172.9)->assertJsonPath('total_text', 'หนึ่งร้อยแปดสิบห้าบาทถ้วน');
         $this->actingAs($sales, 'staff')->getJson('/api/crm/quotations')->assertJsonPath('quotations.0.items_count', 2);
         $this->assertMatchesRegularExpression('/^QT-\d{4}-0001$/', $created->json('quote_no'));
         $path = parse_url($created->json('share_url'), PHP_URL_PATH);
@@ -42,6 +43,25 @@ class SalesQuotationTest extends TestCase
         $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations/'.$created->json('id').'/revoke')->assertOk();
         auth('staff')->logout();
         $this->get($path)->assertStatus(410)->assertDontSee('น้ำปลา');
+        $this->get($path.'?embed=1')->assertStatus(410);
+    }
+
+    public function test_staff_preview_inside_the_crm_is_not_counted_and_survives_revoke(): void
+    {
+        $sales = $this->staff('sales@example.test', 'sales');
+        $other = $this->staff('other@example.test', 'sales');
+        $created = $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations', [
+            'customer_name' => 'ร้านทดสอบ',
+            'items' => [['product_name' => 'น้ำปลา', 'unit' => 'ขวด', 'qty' => 1, 'unit_price' => 360]],
+        ])->assertCreated();
+        $path = parse_url($created->json('share_url'), PHP_URL_PATH);
+
+        $this->actingAs($sales, 'staff')->get($path.'?embed=1')->assertOk()->assertSee('สามร้อยหกสิบบาทถ้วน');
+        $this->assertSame(0, (int) DB::table('sales_quotations')->value('view_count'));
+
+        $this->actingAs($sales, 'staff')->postJson('/api/crm/quotations/'.$created->json('id').'/revoke')->assertOk();
+        $this->actingAs($sales, 'staff')->get($path.'?embed=1')->assertOk();
+        $this->actingAs($other, 'staff')->get($path.'?embed=1')->assertStatus(410);
     }
 
     public function test_quote_detail_returns_the_linked_erp_customer_so_it_can_be_copied(): void
