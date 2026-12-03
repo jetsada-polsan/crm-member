@@ -228,35 +228,7 @@
 
       <!-- Available Reservation Routes Directory -->
       <div v-if="activeTab === 'routes'" class="card panel-pad mb-md">
-        <div class="staff-head">
-          <div>
-            <h3 style="margin: 0">สายรถ / เล่มใบจองใน Bplus ({{ (data.available_reservations || []).length }} สาย)</h3>
-            <small class="muted">
-              เล่มใบจอง Bxx แยกตามสายรถ/คนขับ ใช้สำหรับติดตามงานส่งของ — สิทธิ์ลูกค้าและยอดขายของเซลล์ยึดตามรหัสเซลล์ Bplus (AR_SLMNCODE / SLDETAIL) เป็นหลัก
-            </small>
-          </div>
-        </div>
-
-        <div class="res-route-grid" style="margin-top: 12px">
-          <div v-for="r in data.available_reservations || []" :key="r.doc_type" class="res-route-card">
-            <div class="res-route-top">
-              <span class="tag orange">ใบจอง {{ r.doc_type }}</span>
-              <span class="small muted">{{ fmt(r.customer_count) }} ลูกหนี้ · {{ fmt(r.doc_count) }} ใบจอง</span>
-            </div>
-            <div class="res-route-main">
-              <strong>เซลล์หลัก: {{ r.main_sp_name || 'ไม่ระบุ' }}</strong>
-              <span v-if="r.main_sp_code" class="small muted"> (รหัส {{ r.main_sp_code }})</span>
-            </div>
-            <div class="res-route-foot">
-              <span class="small"
-                >ยอดใบจองสะสม: <b>{{ fmt(r.total_before_vat) }} ฿</b></span
-              >
-              <button v-if="!isExecutive" type="button" class="btn light res-bind-btn" @click="openCreateFromRoute(r)">
-                ✏️ ตั้งค่าสาย {{ r.doc_type }}
-              </button>
-            </div>
-          </div>
-        </div>
+        <RouteAssignmentBoard :can-edit="!isExecutive" />
       </div>
 
       <!-- LINE Official Account (LINE OA) & Webhook Token Configuration -->
@@ -538,6 +510,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
 import BaseModal from '../../../shared/components/BaseModal.vue';
+import RouteAssignmentBoard from '../components/RouteAssignmentBoard.vue';
 import PageHeader from '../../../shared/components/PageHeader.vue';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
 import { toast } from '../../../shared/composables/useUiStore.js';
@@ -770,34 +743,6 @@ function openCreateModal() {
     role: 'executive',
     salesperson_code: '',
     reservation_doc_types: [],
-    can_manage_product_images: false,
-    is_active: true,
-  };
-  modalOpen.value = true;
-}
-
-function openCreateFromRoute(routeRow) {
-  const existing = (data.value?.staff_users || []).find(
-    (u) =>
-      (u.reservation_doc_types_list || []).includes(routeRow.doc_type) ||
-      (routeRow.main_sp_code && String(u.salesperson_code) === String(routeRow.main_sp_code))
-  );
-  if (existing) {
-    openEditModal(existing);
-    if (!form.value.reservation_doc_types.includes(routeRow.doc_type)) {
-      form.value.reservation_doc_types.push(routeRow.doc_type);
-    }
-    return;
-  }
-
-  editingId.value = null;
-  form.value = {
-    name: `${routeRow.main_sp_name || routeRow.doc_type} (${routeRow.doc_type})`,
-    email: '',
-    password: generateTemporaryPassword(),
-    role: 'sales',
-    salesperson_code: routeRow.main_sp_code || '',
-    reservation_doc_types: [routeRow.doc_type],
     can_manage_product_images: false,
     is_active: true,
   };

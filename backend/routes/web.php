@@ -9,6 +9,7 @@ use App\Modules\CRM\CrmController;
 use App\Modules\CRM\CustomerMasterController;
 use App\Modules\CRM\CustomerPurchaseController;
 use App\Modules\CRM\FieldController;
+use App\Modules\CRM\RouteAssignmentController;
 use App\Modules\CRM\StaffAuthController;
 use App\Modules\CRM\VisitPresentationController;
 use App\Modules\ERPIntegration\ErpLocalSyncController;
@@ -75,6 +76,8 @@ Route::prefix('api/crm')->group(function () {
         Route::post('/settings/staff/auto-sync', [CrmController::class, 'autoSyncStaffFromErp']);
         Route::post('/settings/staff', [CrmController::class, 'storeStaffUser']);
         Route::patch('/settings/staff/{id}', [CrmController::class, 'updateStaffUser'])->whereNumber('id');
+        Route::get('/settings/route-assignments', [RouteAssignmentController::class, 'index']);
+        Route::put('/settings/route-assignments/{docType}', [RouteAssignmentController::class, 'assign']);
 
         Route::get('/leads', [FieldController::class, 'leads']);
         Route::post('/leads', [FieldController::class, 'storeLead'])->middleware('throttle:30,1');
