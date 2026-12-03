@@ -147,16 +147,10 @@ final class CrmController
 
             $codes = $items->pluck('erp_customer_code')->filter()->unique()->values()->all();
             $ids = $items->pluck('id')->all();
-            $invMap = [];
-            $excMap = [];
+            $invMap = $codes !== [] ? SalesRules::customerActualInvoiceTotals($codes) : [];
+            $excMap = $codes !== [] ? SalesRules::customerExcludedTotals($codes) : [];
             $masterMap = [];
             $locMap = [];
-            if ($codes !== []) {
-                foreach (SalesRules::customerActualInvoiceSubquery($codes)->get() as $ir) {
-                    $invMap[$ir->source_system.'|'.$ir->erp_customer_code] = $ir;
-                }
-                $excMap = SalesRules::customerExcludedTotals($codes);
-            }
             if ($ids !== []) {
                 foreach (DB::table('crm_customer_masters')->whereIn('erp_customer_id', $ids)->select('id', 'erp_customer_id', 'internal_customer_code')->get() as $m) {
                     $masterMap[$m->erp_customer_id] ??= $m;
@@ -413,29 +407,22 @@ final class CrmController
                 ->orderByDesc('total')
                 ->limit(10)
                 ->get()
+                ->map(static fn (object $r): array => (array) $r)
                 ->all();
 
             // Reservation (ใบจอง 207) summary by doc_type using 2-stage GROUP BY (avoids slow COUNT(DISTINCT) sort)
             $resInner = DB::table('erp_sales_invoices as r')
                 ->where('r.dt_properties', 207)
-                ->where('r.status', '!=', 'cancelled');
+                ->where('r.status', 'reserved');
             if ($from !== null && $to !== null) {
                 $resInner->where('r.sold_at', '>=', $from.' 00:00:00')->where('r.sold_at', '<', Carbon::parse($to)->addDay()->toDateString().' 00:00:00');
             }
             if (! $isManager) {
-                $boundDocs = CustomerAccess::reservationDocTypes($user);
                 $spCode = CustomerAccess::salespersonCode($user);
-                if ($boundDocs === [] && $spCode === null) {
+                if ($spCode === null) {
                     $resInner->whereRaw('1 = 0');
                 } else {
-                    $resInner->where(function ($w) use ($boundDocs, $spCode): void {
-                        if ($boundDocs !== []) {
-                            $w->orWhereIn('r.doc_type', $boundDocs);
-                        }
-                        if ($spCode !== null) {
-                            $w->orWhere('r.salesperson_code', $spCode);
-                        }
-                    });
+                    $resInner->where('r.salesperson_code', $spCode);
                 }
             }
             $resInner->groupBy('r.doc_type', 'r.erp_customer_code')
@@ -460,6 +447,7 @@ final class CrmController
                 )
                 ->orderByDesc('total_before_vat')
                 ->get()
+                ->map(static fn (object $r): array => (array) $r)
                 ->all();
 
             // Actual sales breakdown by salesperson using 2-stage GROUP BY
@@ -484,6 +472,7 @@ final class CrmController
                 )
                 ->orderByDesc('net_sales_before_vat')
                 ->get()
+                ->map(static fn (object $r): array => (array) $r)
                 ->all();
 
             return [
@@ -641,29 +630,48 @@ final class CrmController
     {
         $filters = $request->validate(['source_system' => ['nullable', 'string', 'max:32']]);
         $source = strtoupper(trim((string) ($filters['source_system'] ?? config('popstar.erp_source_system', 'BPLUS'))));
-        $routes = $this->accessibleCustomers('c')->where('c.source_system', $source)
-            ->whereNotNull('c.route_code')->where('c.route_code', '!=', '')
-            ->groupBy('c.route_code')
-            ->select('c.route_code', DB::raw('MAX(c.route_name) as route_name'), DB::raw('COUNT(*) as customer_count'))
-            ->orderBy('c.route_code')->get();
-        $sizes = DB::table('erp_product_size_segments as seg')
-            ->join('erp_products as p', 'p.id', '=', 'seg.erp_product_id')
-            ->where('p.source_system', $source)
-            ->groupBy('seg.size_code', 'seg.size_label')
-            ->select('seg.size_code', 'seg.size_label', DB::raw('COUNT(*) as product_count'))
-            ->orderBy('seg.size_code')->get();
-
         $user = Auth::guard('staff')->user();
-        $salespersons = DB::table('erp_salespersons')
-            ->where('source_system', $source)
-            ->when(! CustomerAccess::isManager($user), function ($q) use ($user): void {
-                $ownCode = CustomerAccess::salespersonCode($user);
-                $ownCode === null ? $q->whereRaw('1 = 0') : $q->where('salesperson_code', $ownCode);
-            })
-            ->orderBy('salesperson_code')
-            ->get(['salesperson_code', 'salesperson_name', 'is_active']);
+        $isManager = CustomerAccess::isManager($user);
+        $ownCode = $isManager ? null : CustomerAccess::salespersonCode($user);
+        $scopeKey = $isManager ? 'mgr' : ('sp:'.($ownCode ?? 'none'));
 
-        return response()->json(['source_system' => $source, 'routes' => $routes, 'size_segments' => $sizes, 'salespersons' => $salespersons]);
+        $payload = SalesRules::cacheRemember(
+            'sales_dimensions_v2:'.md5($source.'|'.$scopeKey),
+            600,
+            function () use ($source, $isManager, $ownCode): array {
+                $routes = $this->accessibleCustomers('c')->where('c.source_system', $source)
+                    ->whereNotNull('c.route_code')->where('c.route_code', '!=', '')
+                    ->groupBy('c.route_code')
+                    ->select('c.route_code', DB::raw('MAX(c.route_name) as route_name'), DB::raw('COUNT(*) as customer_count'))
+                    ->orderBy('c.route_code')
+                    ->get()
+                    ->map(static fn (object $r): array => (array) $r)
+                    ->all();
+                $sizes = DB::table('erp_product_size_segments as seg')
+                    ->join('erp_products as p', 'p.id', '=', 'seg.erp_product_id')
+                    ->where('p.source_system', $source)
+                    ->groupBy('seg.size_code', 'seg.size_label')
+                    ->select('seg.size_code', 'seg.size_label', DB::raw('COUNT(*) as product_count'))
+                    ->orderBy('seg.size_code')
+                    ->get()
+                    ->map(static fn (object $r): array => (array) $r)
+                    ->all();
+                $salespersons = DB::table('erp_salespersons')
+                    ->where('source_system', $source)
+                    ->when(! $isManager, function ($q) use ($ownCode): void {
+                        $ownCode === null ? $q->whereRaw('1 = 0') : $q->where('salesperson_code', $ownCode);
+                    })
+                    ->orderBy('salesperson_code')
+                    ->get(['salesperson_code', 'salesperson_name', 'is_active'])
+                    ->map(static fn (object $r): array => (array) $r)
+                    ->all();
+
+                return ['source_system' => $source, 'routes' => $routes, 'size_segments' => $sizes, 'salespersons' => $salespersons];
+            },
+            allowStale: false
+        );
+
+        return response()->json($payload);
     }
 
     public function productSizeSegments(Request $request): JsonResponse
@@ -720,6 +728,7 @@ final class CrmController
                 'updated_at' => $now,
             ]
         );
+        SalesRules::invalidateCache();
 
         return response()->json(['ok' => true, 'erp_product_code' => $productCode, 'size_code' => mb_strtoupper(trim($d['size_code']), 'UTF-8')]);
     }
@@ -729,6 +738,7 @@ final class CrmController
         $user = Auth::guard('staff')->user();
         abort_unless(in_array($user->role, ['admin', 'manager'], true), 403, 'Manager or admin access required');
         DB::table('erp_product_size_segments')->where('id', $segmentId)->delete();
+        SalesRules::invalidateCache();
 
         return response()->json(['ok' => true]);
     }
@@ -757,118 +767,143 @@ final class CrmController
         $source = strtoupper(trim((string) ($filters['source_system'] ?? config('popstar.erp_source_system', 'BPLUS'))));
         $user = Auth::guard('staff')->user();
         $isManager = CustomerAccess::isManager($user);
-
-        $bySize = ! empty($filters['size_code']);
-        $base = DB::table('erp_sales_invoices as inv');
-        if ($bySize) {
-            $base->join('erp_sales_items as it', function ($join): void {
-                $join->on('inv.source_system', '=', 'it.source_system')
-                    ->on('inv.branch_code', '=', 'it.branch_code')
-                    ->on('inv.doc_type', '=', 'it.doc_type')
-                    ->on('inv.invoice_no', '=', 'it.invoice_no');
-            })->leftJoin('erp_products as p', function ($join): void {
-                $join->on('p.source_system', '=', 'it.source_system')
-                    ->on('p.erp_product_code', '=', 'it.erp_product_code');
-            })->leftJoin('erp_product_size_segments as seg', 'seg.erp_product_id', '=', 'p.id');
-        }
-        $base->join('erp_customers as c', function ($join): void {
-            $join->on('c.source_system', '=', 'inv.source_system')
-                ->on('c.erp_customer_code', '=', 'inv.erp_customer_code');
-        })
-            ->where('inv.source_system', $source)
-            ->whereBetween('inv.sold_at', [$from, $to]);
-        if (! $isManager) {
-            CustomerAccess::applyCustomerScope($base, 'c', $user);
-            CustomerAccess::applyInvoiceScope($base, 'inv', $user);
-        }
-        if (! empty($filters['route_code'])) {
-            $base->where('c.route_code', trim($filters['route_code']));
-        }
-        if (! empty($filters['salesperson_code'])) {
-            // Bplus credits a bill to the salesperson on the document (SLDETAIL), not the customer's owner.
-            $base->where('inv.salesperson_code', trim($filters['salesperson_code']));
-        }
-        if (! empty($filters['size_code'])) {
-            $base->where('seg.size_code', mb_strtoupper(trim($filters['size_code']), 'UTF-8'));
-        }
-        if (! empty($filters['q'])) {
-            $likeOp = SalesRules::likeOperator();
-            $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], trim($filters['q'])).'%';
-            $base->where(function ($w) use ($likeOp, $like): void {
-                $w->where('c.erp_customer_code', $likeOp, $like)->orWhere('c.customer_name', $likeOp, $like);
-            });
-        }
-        SalesRules::applyActualSalesScope($base, 'inv');
-        $customerTotal = DB::query()->fromSub((clone $base)->select('c.id')->distinct(), 'eligible_customers')->count();
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = max(10, min(500, (int) ($filters['per_page'] ?? 200)));
-        $dates = [];
-        for ($day = $period === 'month' ? $from->copy()->startOfMonth() : $from->copy()->startOfDay(); $day->lte($to); $period === 'month' ? $day->addMonth() : $day->addDay()) {
-            $dates[] = $period === 'month' ? $day->format('Y-m') : $day->toDateString();
-        }
-        $query = clone $base;
-        $amount = $bySize ? 'COALESCE(it.before_vat_amount, it.net_amount)' : 'COALESCE(inv.before_vat_amount, inv.net_amount)';
-        $query->select(
-            'c.id as customer_id', 'c.erp_customer_code', 'c.customer_name', 'c.route_code', 'c.route_name',
-            DB::raw('COUNT(DISTINCT CASE WHEN inv.doc_category = \'sale\' THEN inv.id END) as sale_invoice_count'),
-            DB::raw('COUNT(DISTINCT CASE WHEN inv.doc_category = \'return\' THEN inv.id END) as return_count'),
-            DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'sale' THEN {$amount} ELSE 0 END), 0) as gross_purchase_before_vat"),
-            DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'return' THEN ABS({$amount}) ELSE 0 END), 0) as return_amount_before_vat"),
-            DB::raw("COALESCE(SUM({$amount}), 0) as net_purchase_before_vat"),
-            DB::raw("MAX(CASE WHEN inv.doc_category = 'sale' THEN inv.sold_at ELSE NULL END) as last_purchase_at")
-        )->groupBy('c.id', 'c.erp_customer_code', 'c.customer_name', 'c.route_code', 'c.route_name');
-        foreach ($dates as $date) {
-            $alias = 'day_'.str_replace('-', '', $date);
-            $dateStart = Carbon::parse($date.($period === 'month' ? '-01' : ''))->startOfDay();
-            $dateEnd = $period === 'month' ? $dateStart->copy()->addMonth() : $dateStart->copy()->addDay();
-            $query->selectRaw("COALESCE(SUM(CASE WHEN inv.sold_at >= ? AND inv.sold_at < ? THEN {$amount} ELSE 0 END), 0) as {$alias}", [$dateStart, $dateEnd]);
-        }
-        $rows = $query->orderBy('c.route_code')->orderBy('c.customer_name')->orderBy('c.erp_customer_code')
-            ->offset(($page - 1) * $perPage)->limit($perPage)->get();
+        $bySize = ! empty($filters['size_code']);
+        $scopeKey = $isManager ? 'mgr' : ('sp:'.(CustomerAccess::salespersonCode($user) ?? 'none'));
+        $cacheKey = 'sales_matrix_v2:'.md5(implode('|', [
+            $scopeKey,
+            $source,
+            $from->toDateString(),
+            $to->toDateString(),
+            $period,
+            trim((string) ($filters['route_code'] ?? '')),
+            trim((string) ($filters['salesperson_code'] ?? '')),
+            mb_strtoupper(trim((string) ($filters['size_code'] ?? '')), 'UTF-8'),
+            trim((string) ($filters['q'] ?? '')),
+            (string) $page,
+            (string) $perPage,
+        ]));
 
-        $totalsSql = [
-            DB::raw("COUNT(DISTINCT CASE WHEN inv.doc_category = 'sale' THEN inv.id END) as sale_invoice_count"),
-            DB::raw("COUNT(DISTINCT CASE WHEN inv.doc_category = 'return' THEN inv.id END) as return_count"),
-            DB::raw('COUNT(DISTINCT c.id) as customer_count'),
-            DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'sale' THEN {$amount} ELSE 0 END), 0) as gross_purchase_before_vat"),
-            DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'return' THEN ABS({$amount}) ELSE 0 END), 0) as return_amount_before_vat"),
-            DB::raw("COALESCE(SUM({$amount}), 0) as net_purchase_before_vat"),
-        ];
-        $summary = (clone $base)->select($totalsSql)->first();
-        $byRoute = (clone $base)
-            ->selectRaw("COALESCE(NULLIF(c.route_code, ''), '') as route_code")
-            ->selectRaw('MAX(c.route_name) as route_name')
-            ->addSelect($totalsSql)
-            ->groupByRaw("COALESCE(NULLIF(c.route_code, ''), '')")
-            ->orderByDesc('net_purchase_before_vat')
-            ->get();
-        $bySalesperson = (clone $base)
-            ->selectRaw("COALESCE(NULLIF(inv.salesperson_code, ''), '0') as salesperson_code")
-            ->selectRaw("MAX(COALESCE(NULLIF(inv.salesperson_name, ''), 'ขายเอง')) as salesperson_name")
-            ->addSelect($totalsSql)
-            ->groupByRaw("COALESCE(NULLIF(inv.salesperson_code, ''), '0')")
-            ->orderByDesc('net_purchase_before_vat')
-            ->get();
+        $payload = SalesRules::cacheRemember($cacheKey, 300, static function () use ($filters, $from, $to, $period, $source, $user, $isManager, $page, $perPage, $bySize): array {
+            $base = DB::table('erp_sales_invoices as inv');
+            if ($bySize) {
+                $base->join('erp_sales_items as it', function ($join): void {
+                    $join->on('inv.source_system', '=', 'it.source_system')
+                        ->on('inv.branch_code', '=', 'it.branch_code')
+                        ->on('inv.doc_type', '=', 'it.doc_type')
+                        ->on('inv.invoice_no', '=', 'it.invoice_no');
+                })->leftJoin('erp_products as p', function ($join): void {
+                    $join->on('p.source_system', '=', 'it.source_system')
+                        ->on('p.erp_product_code', '=', 'it.erp_product_code');
+                })->leftJoin('erp_product_size_segments as seg', 'seg.erp_product_id', '=', 'p.id');
+            }
+            $base->join('erp_customers as c', function ($join): void {
+                $join->on('c.source_system', '=', 'inv.source_system')
+                    ->on('c.erp_customer_code', '=', 'inv.erp_customer_code');
+            })
+                ->where('inv.source_system', $source)
+                ->whereBetween('inv.sold_at', [$from, $to]);
+            if (! $isManager) {
+                // Bplus credits sales to the salesperson on the bill (SLDETAIL), even if AR_SLMNCODE differs.
+                CustomerAccess::applyInvoiceScope($base, 'inv', $user);
+            }
+            if (trim((string) ($filters['route_code'] ?? '')) !== '') {
+                $base->where('c.route_code', trim((string) $filters['route_code']));
+            }
+            if (trim((string) ($filters['salesperson_code'] ?? '')) !== '') {
+                // Bplus credits a bill to the salesperson on the document (SLDETAIL), not the customer's owner.
+                $base->where('inv.salesperson_code', trim((string) $filters['salesperson_code']));
+            }
+            if (! empty($filters['size_code'])) {
+                $base->where('seg.size_code', mb_strtoupper(trim($filters['size_code']), 'UTF-8'));
+            }
+            if (! empty($filters['q'])) {
+                $likeOp = SalesRules::likeOperator();
+                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], trim($filters['q'])).'%';
+                $base->where(function ($w) use ($likeOp, $like): void {
+                    $w->where('c.erp_customer_code', $likeOp, $like)->orWhere('c.customer_name', $likeOp, $like);
+                });
+            }
+            SalesRules::applyActualSalesScope($base, 'inv');
+            $customerTotal = DB::query()->fromSub((clone $base)->select('c.id')->distinct(), 'eligible_customers')->count();
+            $dates = [];
+            for ($day = $period === 'month' ? $from->copy()->startOfMonth() : $from->copy()->startOfDay(); $day->lte($to); $period === 'month' ? $day->addMonth() : $day->addDay()) {
+                $dates[] = $period === 'month' ? $day->format('Y-m') : $day->toDateString();
+            }
+            $query = clone $base;
+            $amount = $bySize ? 'COALESCE(it.before_vat_amount, it.net_amount)' : 'COALESCE(inv.before_vat_amount, inv.net_amount)';
+            $query->select(
+                'c.id as customer_id', 'c.erp_customer_code', 'c.customer_name', 'c.route_code', 'c.route_name',
+                DB::raw('COUNT(DISTINCT CASE WHEN inv.doc_category = \'sale\' THEN inv.id END) as sale_invoice_count'),
+                DB::raw('COUNT(DISTINCT CASE WHEN inv.doc_category = \'return\' THEN inv.id END) as return_count'),
+                DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'sale' THEN {$amount} ELSE 0 END), 0) as gross_purchase_before_vat"),
+                DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'return' THEN ABS({$amount}) ELSE 0 END), 0) as return_amount_before_vat"),
+                DB::raw("COALESCE(SUM({$amount}), 0) as net_purchase_before_vat"),
+                DB::raw("MAX(CASE WHEN inv.doc_category = 'sale' THEN inv.sold_at ELSE NULL END) as last_purchase_at")
+            )->groupBy('c.id', 'c.erp_customer_code', 'c.customer_name', 'c.route_code', 'c.route_name');
+            foreach ($dates as $date) {
+                $alias = 'day_'.str_replace('-', '', $date);
+                $dateStart = Carbon::parse($date.($period === 'month' ? '-01' : ''))->startOfDay();
+                $dateEnd = $period === 'month' ? $dateStart->copy()->addMonth() : $dateStart->copy()->addDay();
+                $query->selectRaw("COALESCE(SUM(CASE WHEN inv.sold_at >= ? AND inv.sold_at < ? THEN {$amount} ELSE 0 END), 0) as {$alias}", [$dateStart, $dateEnd]);
+            }
+            $rows = $query->orderBy('c.route_code')->orderBy('c.customer_name')->orderBy('c.erp_customer_code')
+                ->offset(($page - 1) * $perPage)->limit($perPage)->get()
+                ->map(static fn (object $r): array => (array) $r)
+                ->all();
 
-        return response()->json([
-            'source_system' => $source,
-            'filters' => [
-                'from' => $from->toDateString(),
-                'to' => $to->toDateString(),
-                'route_code' => $filters['route_code'] ?? null,
-                'salesperson_code' => $filters['salesperson_code'] ?? null,
-                'size_code' => $filters['size_code'] ?? null,
-            ],
-            'dates' => $dates,
-            'period' => $period,
-            'summary' => $summary,
-            'by_route' => $byRoute,
-            'by_salesperson' => $bySalesperson,
-            'data' => $rows,
-            'meta' => ['current_page' => $page, 'per_page' => $perPage, 'total_customers' => $customerTotal, 'last_page' => max(1, (int) ceil($customerTotal / $perPage))],
-            'amount_basis' => $bySize ? 'ERP invoice items before VAT, filtered by size.' : 'ERP invoice totals before VAT, after returns, from 1 January 2026.',
-            'reconciliation_status' => 'pending_live_bplus_comparison',
-        ]);
+            $totalsSql = [
+                DB::raw("COUNT(DISTINCT CASE WHEN inv.doc_category = 'sale' THEN inv.id END) as sale_invoice_count"),
+                DB::raw("COUNT(DISTINCT CASE WHEN inv.doc_category = 'return' THEN inv.id END) as return_count"),
+                DB::raw('COUNT(DISTINCT c.id) as customer_count'),
+                DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'sale' THEN {$amount} ELSE 0 END), 0) as gross_purchase_before_vat"),
+                DB::raw("COALESCE(SUM(CASE WHEN inv.doc_category = 'return' THEN ABS({$amount}) ELSE 0 END), 0) as return_amount_before_vat"),
+                DB::raw("COALESCE(SUM({$amount}), 0) as net_purchase_before_vat"),
+            ];
+            $summaryRow = (clone $base)->select($totalsSql)->first();
+            $summary = $summaryRow ? (array) $summaryRow : null;
+            $byRoute = (clone $base)
+                ->selectRaw("COALESCE(NULLIF(c.route_code, ''), '') as route_code")
+                ->selectRaw('MAX(c.route_name) as route_name')
+                ->addSelect($totalsSql)
+                ->groupByRaw("COALESCE(NULLIF(c.route_code, ''), '')")
+                ->orderByDesc('net_purchase_before_vat')
+                ->get()
+                ->map(static fn (object $r): array => (array) $r)
+                ->all();
+            $bySalesperson = (clone $base)
+                ->selectRaw("COALESCE(NULLIF(inv.salesperson_code, ''), '0') as salesperson_code")
+                ->selectRaw("MAX(COALESCE(NULLIF(inv.salesperson_name, ''), 'ขายเอง')) as salesperson_name")
+                ->addSelect($totalsSql)
+                ->groupByRaw("COALESCE(NULLIF(inv.salesperson_code, ''), '0')")
+                ->orderByDesc('net_purchase_before_vat')
+                ->get()
+                ->map(static fn (object $r): array => (array) $r)
+                ->all();
+
+            return [
+                'source_system' => $source,
+                'filters' => [
+                    'from' => $from->toDateString(),
+                    'to' => $to->toDateString(),
+                    'route_code' => $filters['route_code'] ?? null,
+                    'salesperson_code' => $filters['salesperson_code'] ?? null,
+                    'size_code' => $filters['size_code'] ?? null,
+                ],
+                'dates' => $dates,
+                'period' => $period,
+                'summary' => $summary,
+                'by_route' => $byRoute,
+                'by_salesperson' => $bySalesperson,
+                'data' => $rows,
+                'meta' => ['current_page' => $page, 'per_page' => $perPage, 'total_customers' => $customerTotal, 'last_page' => max(1, (int) ceil($customerTotal / $perPage))],
+                'amount_basis' => $bySize ? 'ERP invoice items before VAT, filtered by size.' : 'ERP invoice totals before VAT, after returns, from 1 January 2026.',
+                'reconciliation_status' => 'pending_live_bplus_comparison',
+            ];
+        });
+
+        return response()->json($payload);
     }
 
     public function reconciliationReport(Request $request)
@@ -919,7 +954,9 @@ final class CrmController
                     )
                     ->orderBy('inv.dt_properties')
                     ->orderBy('inv.doc_type')
-                    ->get();
+                    ->get()
+                    ->map(static fn (object $r): array => (array) $r)
+                    ->all();
 
                 $excludedByCatQuery = DB::table('erp_sales_items as it')
                     ->join('erp_sales_invoices as inv', function ($join): void {
@@ -941,7 +978,9 @@ final class CrmController
                         DB::raw('COALESCE(SUM(COALESCE(it.gross_amount, it.net_amount)), 0) as gross_total')
                     )
                     ->orderBy('it.iccat_code')
-                    ->get();
+                    ->get()
+                    ->map(static fn (object $r): array => (array) $r)
+                    ->all();
 
                 return [
                     'filters' => [
@@ -976,12 +1015,12 @@ final class CrmController
                     is_numeric($value) && ! str_ends_with($key, 'count') ? $value : '', '', '']);
             }
             foreach ($byDocType as $row) {
-                fputcsv($stream, ['document', $csvSafe($row->doc_type), $csvSafe($row->status), $row->doc_count,
-                    $row->before_vat_total, $row->vat_total, $row->gross_total]);
+                fputcsv($stream, ['document', $csvSafe($row['doc_type'] ?? ''), $csvSafe($row['status'] ?? ''), $row['doc_count'] ?? 0,
+                    $row['before_vat_total'] ?? 0, $row['vat_total'] ?? 0, $row['gross_total'] ?? 0]);
             }
             foreach ($excludedByCat as $row) {
-                fputcsv($stream, ['excluded_category', $csvSafe($row->iccat_code), $csvSafe($row->iccat_name), $row->line_count,
-                    $row->before_vat_total, '', $row->gross_total]);
+                fputcsv($stream, ['excluded_category', $csvSafe($row['iccat_code'] ?? ''), $csvSafe($row['iccat_name'] ?? ''), $row['line_count'] ?? 0,
+                    $row['before_vat_total'] ?? 0, '', $row['gross_total'] ?? 0]);
             }
             rewind($stream);
             $csv = (string) stream_get_contents($stream);
@@ -997,13 +1036,13 @@ final class CrmController
             $escape = static fn ($value): string => htmlspecialchars((string) ($value ?? '-'), ENT_QUOTES, 'UTF-8');
             $rows = '';
             foreach ($byDocType as $row) {
-                $rows .= '<tr><td>'.$escape($row->doc_type).'</td><td>'.$escape($row->status).'</td><td>'.(int) $row->doc_count
-                    .'</td><td>'.$escape($row->before_vat_total).'</td><td>'.$escape($row->vat_total).'</td><td>'.$escape($row->gross_total).'</td></tr>';
+                $rows .= '<tr><td>'.$escape($row['doc_type'] ?? null).'</td><td>'.$escape($row['status'] ?? null).'</td><td>'.(int) ($row['doc_count'] ?? 0)
+                    .'</td><td>'.$escape($row['before_vat_total'] ?? 0).'</td><td>'.$escape($row['vat_total'] ?? 0).'</td><td>'.$escape($row['gross_total'] ?? 0).'</td></tr>';
             }
             $excludedRows = '';
             foreach ($excludedByCat as $row) {
-                $excludedRows .= '<tr><td>'.$escape($row->iccat_code).'</td><td>'.$escape($row->iccat_name).'</td><td>'.(int) $row->line_count
-                    .'</td><td>'.$escape($row->before_vat_total).'</td><td>'.$escape($row->gross_total).'</td></tr>';
+                $excludedRows .= '<tr><td>'.$escape($row['iccat_code'] ?? null).'</td><td>'.$escape($row['iccat_name'] ?? null).'</td><td>'.(int) ($row['line_count'] ?? 0)
+                    .'</td><td>'.$escape($row['before_vat_total'] ?? 0).'</td><td>'.$escape($row['gross_total'] ?? 0).'</td></tr>';
             }
             $html = '<!doctype html><html lang="th"><head><meta charset="utf-8"><title>Sales Reconciliation</title>'
                 .'<style>body{font-family:sans-serif;margin:24px;color:#182230}table{width:100%;border-collapse:collapse;margin:12px 0 24px}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}th{background:#f1f5f9}.cards{display:flex;flex-wrap:wrap;gap:12px}.card{padding:12px;border:1px solid #cbd5e1;border-radius:8px}</style></head><body>'
@@ -1507,7 +1546,7 @@ final class CrmController
         $autoSyncStats = SalesRules::cacheRemember('settings_auto_sync_staff', 3600, static fn (): array => CustomerAccess::syncStaffFromErp());
 
         $staff = DB::table('staff_users')
-            ->select('id', 'name', 'email', 'role', 'salesperson_code', 'reservation_doc_types', 'is_active', 'must_change_password', 'created_at')
+            ->select('id', 'name', 'email', 'role', 'salesperson_code', 'reservation_doc_types', 'can_manage_product_images', 'is_active', 'must_change_password', 'created_at')
             ->orderBy('id')
             ->get()
             ->map(function ($u) {
@@ -1526,7 +1565,7 @@ final class CrmController
         $availableReservations = SalesRules::cacheRemember('settings_available_reservations', 3600, static function () {
             $resInner = DB::table('erp_sales_invoices as r')
                 ->where('r.dt_properties', 207)
-                ->where('r.status', '!=', 'cancelled')
+                ->where('r.status', 'reserved')
                 ->groupBy('r.doc_type', 'r.erp_customer_code')
                 ->select(
                     'r.doc_type',
@@ -1550,6 +1589,7 @@ final class CrmController
                 )
                 ->orderBy('sub.doc_type')
                 ->get()
+                ->map(static fn (object $r): array => (array) $r)
                 ->all();
         });
 
@@ -1661,8 +1701,10 @@ final class CrmController
             'role' => ['required', 'in:admin,manager,executive,sales'],
             'salesperson_code' => ['nullable', 'string', 'max:64'],
             'reservation_doc_types' => ['nullable'],
+            'can_manage_product_images' => ['sometimes', 'boolean'],
             'is_active' => ['nullable', 'boolean'],
         ]);
+        abort_if(array_key_exists('can_manage_product_images', $d) && $actor->role !== 'admin', 403, 'เฉพาะแอดมินที่มอบหมายสิทธิ์จัดการรูปสินค้าได้');
 
         $spCode = isset($d['salesperson_code']) && trim((string) $d['salesperson_code']) !== ''
             ? trim((string) $d['salesperson_code'])
@@ -1678,6 +1720,7 @@ final class CrmController
             'role' => $d['role'],
             'salesperson_code' => $spCode,
             'reservation_doc_types' => $resDocTypes,
+            'can_manage_product_images' => $actor->role === 'admin' ? (bool) ($d['can_manage_product_images'] ?? false) : false,
             'is_active' => array_key_exists('is_active', $d) ? (bool) $d['is_active'] : true,
             'created_at' => $now,
             'updated_at' => $now,
@@ -1693,6 +1736,7 @@ final class CrmController
                 'role' => $d['role'],
                 'salesperson_code' => $spCode,
                 'reservation_doc_types' => $resDocTypes,
+                'can_manage_product_images' => $actor->role === 'admin' ? (bool) ($d['can_manage_product_images'] ?? false) : false,
             ], JSON_UNESCAPED_UNICODE),
             'created_at' => $now,
         ]);
@@ -1715,8 +1759,10 @@ final class CrmController
             'role' => ['sometimes', 'required', 'in:admin,manager,executive,sales'],
             'salesperson_code' => ['nullable', 'string', 'max:64'],
             'reservation_doc_types' => ['nullable'],
+            'can_manage_product_images' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
         ]);
+        abort_if(array_key_exists('can_manage_product_images', $d) && $actor->role !== 'admin', 403, 'เฉพาะแอดมินที่มอบหมายสิทธิ์จัดการรูปสินค้าได้');
 
         $updates = ['updated_at' => now()];
         if (array_key_exists('name', $d)) {
@@ -1741,6 +1787,9 @@ final class CrmController
         if (array_key_exists('reservation_doc_types', $d)) {
             $updates['reservation_doc_types'] = CustomerAccess::normalizeReservationDocTypes($d['reservation_doc_types']);
         }
+        if (array_key_exists('can_manage_product_images', $d)) {
+            $updates['can_manage_product_images'] = (bool) $d['can_manage_product_images'];
+        }
         if (array_key_exists('is_active', $d)) {
             $updates['is_active'] = (bool) $d['is_active'];
         }
@@ -1756,6 +1805,7 @@ final class CrmController
                 'role' => $updates['role'] ?? $target->role,
                 'salesperson_code' => array_key_exists('salesperson_code', $updates) ? $updates['salesperson_code'] : $target->salesperson_code,
                 'reservation_doc_types' => array_key_exists('reservation_doc_types', $updates) ? $updates['reservation_doc_types'] : ($target->reservation_doc_types ?? null),
+                'can_manage_product_images' => $updates['can_manage_product_images'] ?? (bool) ($target->can_manage_product_images ?? false),
                 'is_active' => $updates['is_active'] ?? $target->is_active,
                 'password_reset' => $passwordReset,
             ], JSON_UNESCAPED_UNICODE),
@@ -1808,20 +1858,21 @@ final class CrmController
             ->get()
             ->keyBy('salesperson_code');
 
-        // Pre-aggregate reservation sales by doc_type
-        $resByDoc = DB::table('erp_sales_invoices as r')
+        // Pre-aggregate reservation totals by salesperson_code (AROE_SLMN) so shared delivery doc_types never double-count
+        $resBySp = DB::table('erp_sales_invoices as r')
             ->where('r.dt_properties', 207)
-            ->where('r.status', '!=', 'cancelled')
+            ->where('r.status', 'reserved')
             ->where('r.sold_at', '>=', $periodStart.' 00:00:00')
             ->where('r.sold_at', '<', Carbon::parse($periodEnd)->addDay()->toDateString().' 00:00:00')
-            ->groupBy('r.doc_type')
+            ->whereNotNull('r.salesperson_code')
+            ->groupBy('r.salesperson_code')
             ->select(
-                'r.doc_type',
+                'r.salesperson_code',
                 DB::raw('COUNT(*) as res_count'),
                 DB::raw('COALESCE(SUM(COALESCE(r.before_vat_amount, r.net_amount)), 0) as res_amount')
             )
             ->get()
-            ->keyBy('doc_type');
+            ->keyBy('salesperson_code');
 
         // Pre-aggregate visits per staff user
         $visitsByStaff = DB::table('crm_customer_visits')
@@ -1874,12 +1925,10 @@ final class CrmController
 
             $reservationAmount = 0.0;
             $reservationCount = 0;
-            foreach ($docTypes as $dt) {
-                if ($resByDoc->has($dt)) {
-                    $rAgg = $resByDoc->get($dt);
-                    $reservationAmount += (float) $rAgg->res_amount;
-                    $reservationCount += (int) $rAgg->res_count;
-                }
+            if ($spCode !== null && $resBySp->has($spCode)) {
+                $rAgg = $resBySp->get($spCode);
+                $reservationAmount = (float) $rAgg->res_amount;
+                $reservationCount = (int) $rAgg->res_count;
             }
 
             $vAgg = $visitsByStaff->get($staff->id);
@@ -2130,7 +2179,7 @@ final class CrmController
                     $row->days_since_purchase = $daysSincePurchase;
                     $row->has_pin = $row->latitude !== null && $row->longitude !== null;
 
-                    return $row;
+                    return (array) $row;
                 })
                 ->all();
 
@@ -2154,63 +2203,149 @@ final class CrmController
         return response()->json($payload);
     }
 
-    public function uploadProductImage(Request $request, string $erpProductCode): JsonResponse
+    private function canManageProductImages(?object $user = null): bool
     {
-        abort_unless(in_array($request->user('staff')?->role, ['admin', 'manager'], true), 403);
+        $user ??= Auth::guard('staff')->user();
+
+        return $user !== null && ($user->role === 'admin' || (bool) ($user->can_manage_product_images ?? false));
+    }
+
+    private function requireProductImageManager(?object $user = null): object
+    {
+        $user ??= Auth::guard('staff')->user();
+        abort_unless($this->canManageProductImages($user), 403, 'เฉพาะแอดมินหรือผู้ที่แอดมินมอบหมายเท่านั้นที่จัดการรูปสินค้าได้');
+
+        return $user;
+    }
+
+    public function uploadProductImages(Request $request, string $erpProductCode): JsonResponse
+    {
+        $actor = $this->requireProductImageManager($request->user('staff'));
         $validated = $request->validate([
-            'image' => ['required', 'image', 'mimes:jpeg,png,webp', 'max:5120'],
+            'images' => ['required', 'array', 'min:1', 'max:6'],
+            'images.*' => ['required', 'image', 'mimes:jpeg,png,webp', 'max:5120'],
         ]);
 
         $product = DB::table('erp_products')
             ->where('source_system', 'BPLUS')
             ->where('erp_product_code', $erpProductCode)
             ->first(['id', 'image_url']);
-
         abort_unless($product, 404, 'ไม่พบสินค้า');
 
-        $file = $validated['image'];
-        $path = $file->store('products/'.hash('sha256', $erpProductCode), 'public');
-        abort_unless($path, 500, 'จัดเก็บรูปสินค้าไม่สำเร็จ');
-        $imageUrl = '/storage/'.ltrim($path, '/');
+        $storedPaths = [];
+        try {
+            $images = DB::transaction(function () use ($product, $validated, $erpProductCode, $actor, &$storedPaths): array {
+                $lockedProduct = DB::table('erp_products')->where('id', $product->id)->lockForUpdate()->first(['id', 'image_url']);
+                $currentCount = DB::table('erp_product_images')->where('erp_product_id', $lockedProduct->id)->count();
+                $currentCount += trim((string) ($lockedProduct->image_url ?? '')) !== '' ? 1 : 0;
+                if ($currentCount + count($validated['images']) > 6) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'images' => ['สินค้าหนึ่งรายการมีรูปได้ไม่เกิน 6 รูป ขณะนี้มี '.(int) $currentCount.' รูป'],
+                    ]);
+                }
 
-        DB::table('erp_products')
-            ->where('source_system', 'BPLUS')
-            ->where('erp_product_code', $erpProductCode)
-            ->update([
-                'image_url' => $imageUrl,
-                'updated_at' => now(),
-            ]);
+                $nextOrder = (int) DB::table('erp_product_images')->where('erp_product_id', $lockedProduct->id)->max('sort_order');
+                foreach ($validated['images'] as $file) {
+                    $path = $file->store('products/'.hash('sha256', $erpProductCode), 'public');
+                    abort_unless($path, 500, 'จัดเก็บรูปสินค้าไม่สำเร็จ');
+                    $storedPaths[] = $path;
+                    DB::table('erp_product_images')->insert([
+                        'erp_product_id' => $lockedProduct->id,
+                        'image_url' => '/storage/'.ltrim($path, '/'),
+                        'sort_order' => ++$nextOrder,
+                        'created_by_staff_id' => $actor->id,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
 
-        return response()->json([
-            'ok' => true,
-            'image_url' => $this->productImageUrl($product->id, $imageUrl),
-        ], 201);
+                return $this->productGalleryPayload($lockedProduct);
+            });
+        } catch (\Throwable $error) {
+            foreach ($storedPaths as $path) {
+                Storage::disk('public')->delete($path);
+            }
+            throw $error;
+        }
+
+        SalesRules::invalidateCache();
+
+        return response()->json(['ok' => true, ...$images], 201);
+    }
+
+    /** Backwards-compatible one-image upload endpoint. */
+    public function uploadProductImage(Request $request, string $erpProductCode): JsonResponse
+    {
+        $this->requireProductImageManager($request->user('staff'));
+        $request->validate(['image' => ['required', 'image', 'mimes:jpeg,png,webp', 'max:5120']]);
+        $request->files->set('images', [$request->file('image')]);
+
+        return $this->uploadProductImages($request, $erpProductCode);
+    }
+
+    public function deleteProductGalleryImage(string $erpProductCode, int $imageId): JsonResponse
+    {
+        $this->requireProductImageManager();
+        $product = DB::table('erp_products')->where('source_system', 'BPLUS')->where('erp_product_code', $erpProductCode)->first(['id', 'image_url']);
+        abort_unless($product, 404, 'ไม่พบสินค้า');
+
+        $image = DB::table('erp_product_images')->where('id', $imageId)->where('erp_product_id', $product->id)->first(['id', 'image_url']);
+        abort_unless($image, 404, 'ไม่พบรูปสินค้านี้');
+        DB::table('erp_product_images')->where('id', $imageId)->delete();
+        $path = $this->localProductImagePath((string) $image->image_url);
+        if ($path) {
+            Storage::disk('public')->delete($path);
+        }
+
+        SalesRules::invalidateCache();
+
+        return response()->json(['ok' => true, ...$this->productGalleryPayload($product)]);
     }
 
     public function deleteProductImage(string $erpProductCode): JsonResponse
     {
-        abort_unless(in_array(Auth::guard('staff')->user()?->role, ['admin', 'manager'], true), 403);
-        $product = DB::table('erp_products')
-            ->where('source_system', 'BPLUS')
-            ->where('erp_product_code', $erpProductCode)
-            ->first(['id', 'image_url']);
-
+        $this->requireProductImageManager();
+        $product = DB::table('erp_products')->where('source_system', 'BPLUS')->where('erp_product_code', $erpProductCode)->first(['id', 'image_url']);
         abort_unless($product, 404, 'ไม่พบสินค้า');
 
-        DB::table('erp_products')
-            ->where('source_system', 'BPLUS')
-            ->where('erp_product_code', $erpProductCode)
-            ->update([
-                'image_url' => null,
-                'updated_at' => now(),
-            ]);
+        DB::table('erp_products')->where('id', $product->id)->update(['image_url' => null, 'updated_at' => now()]);
+        $path = $this->localProductImagePath((string) ($product->image_url ?? ''));
+        if ($path) {
+            Storage::disk('public')->delete($path);
+        }
 
-        return response()->json(['ok' => true]);
+        SalesRules::invalidateCache();
+
+        return response()->json(['ok' => true, ...$this->productGalleryPayload((object) ['id' => $product->id, 'image_url' => null])]);
     }
 
-    public function productImage(int $productId): BinaryFileResponse
+    private function productGalleryPayload(object $product): array
     {
-        $stored = DB::table('erp_products')->where('id', $productId)->value('image_url');
+        $images = [];
+        if (trim((string) ($product->image_url ?? '')) !== '') {
+            $url = $this->productImageUrl((int) $product->id, (string) $product->image_url);
+            if ($url) {
+                $images[] = ['id' => null, 'url' => $url];
+            }
+        }
+
+        foreach (DB::table('erp_product_images')->where('erp_product_id', $product->id)->orderBy('sort_order')->orderBy('id')->get(['id', 'image_url']) as $image) {
+            $url = $this->productImageUrl((int) $product->id, (string) $image->image_url, (int) $image->id);
+            if ($url) {
+                $images[] = ['id' => (int) $image->id, 'url' => $url];
+            }
+        }
+
+        return ['images' => $images, 'image_url' => $images[0]['url'] ?? null, 'image_count' => count($images)];
+    }
+
+    public function productImage(int $productId, ?int $imageId = null): BinaryFileResponse
+    {
+        if ($imageId !== null) {
+            $stored = DB::table('erp_product_images')->where('erp_product_id', $productId)->where('id', $imageId)->value('image_url');
+        } else {
+            $stored = DB::table('erp_products')->where('id', $productId)->value('image_url');
+        }
         $path = $this->localProductImagePath((string) $stored);
         abort_unless($path, 404);
 
@@ -2232,10 +2367,10 @@ final class CrmController
             : null;
     }
 
-    private function productImageUrl(int $id, string $stored): ?string
+    private function productImageUrl(int $id, string $stored, ?int $imageId = null): ?string
     {
         if ($this->localProductImagePath($stored) !== null) {
-            return route('crm.product-image', ['productId' => $id, 'v' => substr(hash('sha256', $stored), 0, 12)], false);
+            return route('crm.product-image', ['productId' => $id, 'imageId' => $imageId, 'v' => substr(hash('sha256', $stored), 0, 12)], false);
         }
 
         return str_starts_with($stored, 'https://') && filter_var($stored, FILTER_VALIDATE_URL) ? $stored : null;
@@ -2255,24 +2390,48 @@ final class CrmController
         $page = max(1, (int) ($data['page'] ?? 1));
         $perPage = max(10, min(500, (int) ($data['per_page'] ?? 50)));
 
-        $snapshot = DB::table('erp_price_snapshots')
-            ->where('source_system', 'BPLUS')
-            ->where('price_book_code', '0')
-            ->first();
-
-        if ($snapshot) {
-            $imageMap = DB::table('erp_products')
+        $base = SalesRules::cacheRemember('product_catalog_base_v2', 600, function (): ?array {
+            $snapshot = DB::table('erp_price_snapshots')
                 ->where('source_system', 'BPLUS')
-                ->whereNotNull('image_url')
-                ->get(['id', 'erp_product_code', 'image_url'])
-                ->mapWithKeys(fn (object $product): array => [
-                    $product->erp_product_code => $this->productImageUrl($product->id, $product->image_url),
-                ]);
-            $allActiveQuery = DB::table('erp_product_prices')
-                ->where('source_system', 'BPLUS')
-                ->where('price_book_code', '0');
+                ->where('price_book_code', '0')
+                ->first();
 
-            $allRows = $allActiveQuery
+            if (! $snapshot) {
+                return null;
+            }
+
+            $imageMap = [];
+            $imageProductCodesById = [];
+            $imageProducts = DB::table('erp_products')
+                ->where('source_system', 'BPLUS')
+                ->get(['id', 'erp_product_code', 'image_url']);
+            foreach ($imageProducts as $product) {
+                $imageMap[$product->erp_product_code] = [];
+                $imageProductCodesById[$product->id] = $product->erp_product_code;
+                if (trim((string) ($product->image_url ?? '')) !== '') {
+                    $url = $this->productImageUrl((int) $product->id, (string) $product->image_url);
+                    if ($url) {
+                        $imageMap[$product->erp_product_code][] = ['id' => null, 'url' => $url];
+                    }
+                }
+            }
+            $imageProductIds = $imageProducts->pluck('id')->all();
+            if ($imageProductIds) {
+                foreach (DB::table('erp_product_images')->whereIn('erp_product_id', $imageProductIds)->orderBy('sort_order')->orderBy('id')->get(['id', 'erp_product_id', 'image_url']) as $image) {
+                    $productCode = $imageProductCodesById[$image->erp_product_id] ?? null;
+                    if ($productCode === null) {
+                        continue;
+                    }
+                    $url = $this->productImageUrl((int) $image->erp_product_id, (string) $image->image_url, (int) $image->id);
+                    if ($url) {
+                        $imageMap[$productCode][] = ['id' => (int) $image->id, 'url' => $url];
+                    }
+                }
+            }
+
+            $allRows = DB::table('erp_product_prices')
+                ->where('source_system', 'BPLUS')
+                ->where('price_book_code', '0')
                 ->orderBy('product_name')
                 ->orderBy('erp_product_code')
                 ->orderBy('unit_qty')
@@ -2363,11 +2522,14 @@ final class CrmController
                     }
                 }
 
+                $gallery = $imageMap[$item['erp_product_code']] ?? [];
                 $allGrouped[] = [
                     'erp_product_code' => $item['erp_product_code'],
                     'product_name' => $item['product_name'],
                     'category_name' => $item['category_name'],
-                    'image_url' => trim((string) ($imageMap[$item['erp_product_code']] ?? '')) ?: null,
+                    'image_url' => $gallery[0]['url'] ?? null,
+                    'images' => $gallery,
+                    'image_count' => count($gallery),
                     'unit_summary' => implode(' / ', $unitNames),
                     'small_unit' => $smallUnit,
                     'large_unit' => $largeUnit,
@@ -2380,11 +2542,38 @@ final class CrmController
                 ];
             }
 
-            $totalActiveSkus = count($allGrouped);
+            arsort($categoryCounts);
+            $categories = [];
+            foreach ($categoryCounts as $catName => $cnt) {
+                $categories[] = ['name' => $catName, 'count' => $cnt];
+            }
 
-            // Apply category & search filter on grouped active SKUs
+            $defaultProducts = DB::table('erp_product_prices')
+                ->where('source_system', 'BPLUS')
+                ->where('price_book_code', '0')
+                ->orderBy('product_name')
+                ->orderBy('goods_code')
+                ->limit(100)
+                ->get(['id', 'erp_product_code', 'goods_code', 'product_name', 'unit', 'price'])
+                ->map(static fn (object $r): array => (array) $r)
+                ->all();
+
+            return [
+                'all_grouped' => $allGrouped,
+                'categories' => $categories,
+                'total_active_skus' => count($allGrouped),
+                'total_price_rows' => $allRows->count(),
+                'multi_unit_skus' => $multiUnitSkus,
+                'default_products' => $defaultProducts,
+                'price_synced_at' => Carbon::parse($snapshot->synced_at)->toIso8601String(),
+                'snapshot_count' => $snapshot->row_count,
+            ];
+        }, allowStale: false);
+
+        if ($base !== null) {
+            // Apply category & search filter on cached grouped active SKUs
             $qLower = mb_strtolower($search, 'UTF-8');
-            $filtered = array_values(array_filter($allGrouped, static function (array $item) use ($category, $qLower): bool {
+            $filtered = array_values(array_filter($base['all_grouped'], static function (array $item) use ($category, $qLower): bool {
                 if ($category !== '' && $item['category_name'] !== $category) {
                     return false;
                 }
@@ -2408,33 +2597,34 @@ final class CrmController
                 $groupedPage[] = $item;
             }
 
-            // Build sorted category list
-            arsort($categoryCounts);
-            $categories = [];
-            foreach ($categoryCounts as $catName => $cnt) {
-                $categories[] = ['name' => $catName, 'count' => $cnt];
-            }
-
             // Keep legacy flat `products` array for backwards compatibility
-            $prices = DB::table('erp_product_prices')->where('source_system', 'BPLUS')->where('price_book_code', '0');
-            if ($search !== '') {
+            if ($search === '') {
+                $flatProducts = $base['default_products'];
+            } else {
                 $operator = SalesRules::likeOperator();
                 $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $search).'%';
-                $prices->where(function ($q) use ($operator, $like): void {
-                    $q->where('erp_product_code', $operator, $like)->orWhere('product_name', $operator, $like)->orWhere('goods_code', $operator, $like);
-                });
+                $flatProducts = DB::table('erp_product_prices')
+                    ->where('source_system', 'BPLUS')
+                    ->where('price_book_code', '0')
+                    ->where(function ($q) use ($operator, $like): void {
+                        $q->where('erp_product_code', $operator, $like)->orWhere('product_name', $operator, $like)->orWhere('goods_code', $operator, $like);
+                    })
+                    ->orderBy('product_name')
+                    ->orderBy('goods_code')
+                    ->limit(100)
+                    ->get(['id', 'erp_product_code', 'goods_code', 'product_name', 'unit', 'price']);
             }
 
             return response()->json([
-                'products' => $prices->orderBy('product_name')->orderBy('goods_code')->limit(100)->get(['id', 'erp_product_code', 'goods_code', 'product_name', 'unit', 'price']),
+                'products' => $flatProducts,
                 'grouped_products' => $groupedPage,
                 'summary' => [
-                    'total_active_skus' => $totalActiveSkus,
+                    'total_active_skus' => $base['total_active_skus'],
                     'total_matched_skus' => $totalMatched,
-                    'total_price_rows' => $allRows->count(),
-                    'multi_unit_skus' => $multiUnitSkus,
+                    'total_price_rows' => $base['total_price_rows'],
+                    'multi_unit_skus' => $base['multi_unit_skus'],
                 ],
-                'categories' => $categories,
+                'categories' => $base['categories'],
                 'meta' => [
                     'current_page' => $page,
                     'last_page' => $lastPage,
@@ -2444,8 +2634,8 @@ final class CrmController
                     'to' => min($totalMatched, $offset + count($groupedPage)),
                 ],
                 'price_status' => 'available',
-                'price_synced_at' => Carbon::parse($snapshot->synced_at)->toIso8601String(),
-                'snapshot_count' => $snapshot->row_count,
+                'price_synced_at' => $base['price_synced_at'],
+                'snapshot_count' => $base['snapshot_count'],
             ]);
         }
 

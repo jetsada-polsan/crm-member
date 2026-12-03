@@ -124,17 +124,19 @@ LOOKBACK = 50  # same re-read window as the LAN pull, catches recently edited bi
 
 
 def queue_invoices(conn, q, source, state_path: Path, start_key: int, max_invoices: int,
-                   server_cursor: int | None = None) -> int:
+                   server_cursor: int | None = None,
+                   modified_since: str | None = None) -> int:
     """Incremental by DI_KEY. The server cursor (shared with the LAN pull) wins when known,
     so the two sync paths never diverge; local state is only a fallback when offline."""
     inv_sql, item_sql = _sql('bplus_invoices.sql'), _sql('bplus_sales_items.sql')
     state = load_state(state_path)
     local = int(state.get('invoices_after_key', start_key))
-    after = max(0, server_cursor - LOOKBACK) if server_cursor else local
+    after = 0 if modified_since else (max(0, server_cursor - LOOKBACK) if server_cursor else local)
+    upd_since = modified_since or '1900-01-01 00:00:00'
     done, batches = 0, 0
     while done < max_invoices:
         page = min(100, max_invoices - done)
-        rows = _fetch(conn, inv_sql, [page, after, after])
+        rows = _fetch(conn, inv_sql, [page, after, upd_since, after, upd_since])
         if not rows:
             break
         recs = []
@@ -152,8 +154,9 @@ def queue_invoices(conn, q, source, state_path: Path, start_key: int, max_invoic
             if q.enqueue('invoices', source, recs[i:i + 25]):
                 batches += 1
         after = int(rows[-1]['di_key'])
-        state['invoices_after_key'] = after
-        save_state(state_path, state)  # batches are already durable in the queue
+        if not modified_since:
+            state['invoices_after_key'] = after
+            save_state(state_path, state)  # batches are already durable in the queue
         done += len(rows)
         if len(rows) < page:
             break

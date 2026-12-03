@@ -381,8 +381,8 @@ class CustomerMasterAndFieldEvidenceTest extends TestCase
                 'gross_amount' => 5350.00,
                 'net_amount' => 5000.00,
                 'status' => 'posted',
-                'salesperson_code' => '0',
-                'salesperson_name' => 'ขายเอง',
+                'salesperson_code' => '01',
+                'salesperson_name' => 'เก่ง',
                 'created_at' => now(),
                 'updated_at' => now(),
             ],
@@ -595,5 +595,72 @@ class CustomerMasterAndFieldEvidenceTest extends TestCase
         $this->assertTrue((bool) $overview['line_settings']['secret_configured']);
         $this->assertTrue((bool) $overview['line_settings']['access_token_configured']);
         $this->assertSame('@popstar', $overview['line_settings']['line_bot_basic_id']);
+    }
+
+    public function test_salesperson_scope_follows_ar_slmncode_and_sldetail_not_shared_reservation_truck(): void
+    {
+        $rep09 = $this->createStaff('sales', '09');
+        $rep26 = $this->createStaff('sales', '26');
+        DB::table('staff_users')->where('id', $rep09->id)->update(['reservation_doc_types' => 'B44']);
+        DB::table('staff_users')->where('id', $rep26->id)->update(['reservation_doc_types' => 'B44']);
+        $rep09->refresh();
+        $rep26->refresh();
+
+        $custOf09 = DB::table('erp_customers')->insertGetId([
+            'source_system' => 'BPLUS',
+            'erp_customer_code' => 'AR-OWNED-09',
+            'customer_name' => 'ร้านลูกหนี้ของแบงค์ 09',
+            'salesperson_code' => '09',
+            'salesperson_name' => 'แบงค์',
+            'ar_enable' => 'Y',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Both reps use shared truck B44, and rep 26 sells a 307 bill to rep 09's debtor
+        DB::table('erp_sales_invoices')->insert([
+            [
+                'source_system' => 'BPLUS', 'branch_code' => '0001', 'doc_type' => 'B44', 'dt_properties' => 207,
+                'doc_category' => 'reservation', 'invoice_no' => 'B44-0001', 'erp_customer_code' => 'AR-OWNED-09',
+                'sold_at' => '2026-12-03 08:00:00', 'before_vat_amount' => 4000.00, 'vat_amount' => 0.00,
+                'gross_amount' => 4000.00, 'net_amount' => 4000.00, 'status' => 'reserved',
+                'salesperson_code' => '09', 'salesperson_name' => 'แบงค์', 'created_at' => now(), 'updated_at' => now(),
+            ],
+            [
+                'source_system' => 'BPLUS', 'branch_code' => '0001', 'doc_type' => 'DS', 'dt_properties' => 307,
+                'doc_category' => 'sale', 'invoice_no' => 'DS-CROSS-26', 'erp_customer_code' => 'AR-OWNED-09',
+                'sold_at' => '2026-12-03 10:00:00', 'before_vat_amount' => 2500.00, 'vat_amount' => 0.00,
+                'gross_amount' => 2500.00, 'net_amount' => 2500.00, 'status' => 'posted',
+                'salesperson_code' => '26', 'salesperson_name' => 'มนต์', 'created_at' => now(), 'updated_at' => now(),
+            ],
+            [
+                'source_system' => 'BPLUS', 'branch_code' => '0001', 'doc_type' => 'DS', 'dt_properties' => 307,
+                'doc_category' => 'sale', 'invoice_no' => 'DS-OWN-09', 'erp_customer_code' => 'AR-OWNED-09',
+                'sold_at' => '2026-12-03 11:00:00', 'before_vat_amount' => 1000.00, 'vat_amount' => 0.00,
+                'gross_amount' => 1000.00, 'net_amount' => 1000.00, 'status' => 'posted',
+                'salesperson_code' => '09', 'salesperson_name' => 'แบงค์', 'created_at' => now(), 'updated_at' => now(),
+            ],
+        ]);
+
+        // Rep 26 does NOT own AR-OWNED-09 (owned by 09 in ARFILE), even though both share truck B44
+        $this->actingAs($rep26, 'staff');
+        $this->getJson('/api/crm/customers')->assertOk()->assertJsonCount(0);
+        $this->getJson("/api/crm/customers/{$custOf09}")->assertNotFound();
+        // Yet rep 26 gets 100% credit for their SLDETAIL bill (2,500) on dashboard and sales report
+        $dash26 = $this->getJson('/api/crm/dashboard')->assertOk()->json();
+        $this->assertSame(2500.0, (float) $dash26['sales_kpis']['net_sales_before_vat']);
+        $this->assertCount(0, $dash26['reservation_by_doc_type']);
+        $matrix26 = $this->getJson('/api/crm/reports/customer-sales-matrix?from=2026-12-03&to=2026-12-03')->assertOk()->json();
+        $this->assertSame(2500.0, (float) $matrix26['summary']['net_purchase_before_vat']);
+        $recon26 = $this->getJson('/api/crm/reports/reconciliation?from=2026-12-03&to=2026-12-03')->assertOk()->json();
+        $this->assertSame(2500.0, (float) $recon26['summary']['net_sales_before_vat']);
+
+        // Rep 09 owns AR-OWNED-09, and sees ONLY their own SLDETAIL sale (1,000), NOT rep 26's 2,500 bill
+        $this->actingAs($rep09, 'staff');
+        $this->getJson('/api/crm/customers')->assertOk()->assertJsonCount(1);
+        $dash09 = $this->getJson('/api/crm/dashboard')->assertOk()->json();
+        $this->assertSame(1000.0, (float) $dash09['sales_kpis']['net_sales_before_vat']);
+        $this->assertCount(1, $dash09['reservation_by_doc_type']);
+        $this->assertSame(4000.0, (float) $dash09['reservation_by_doc_type'][0]['total_before_vat']);
     }
 }

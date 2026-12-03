@@ -35,7 +35,9 @@
           <div class="small muted">ยอดก่อน VAT หลังหักคืน เริ่ม 1 มกราคม 2569</div>
         </div>
       </div>
-      <div class="notice" style="margin-bottom: 12px">ยอดอยู่ระหว่างตรวจเทียบกับรายงาน Bplus</div>
+      <div class="notice" style="margin-bottom: 12px">
+        ยอดขายจริงก่อน VAT หลังหักลดหนี้ 308 (ไม่รวมใบจอง 207) — คลิกแถวสาย/พนักงานขายด้านล่างเพื่อกรองรายลูกค้าได้ทันที
+      </div>
       <div class="head-filter" style="margin-bottom: 12px; flex-wrap: wrap">
         <div>
           <label class="small muted" style="display: block">สาย/พื้นที่ (ARLINE)</label>
@@ -43,6 +45,15 @@
             <option value="">ทุกสาย</option>
             <option v-for="r in dimensions?.routes || []" :key="r.route_code" :value="r.route_code">
               [{{ r.route_code }}] {{ r.route_name || 'ไม่ระบุชื่อ' }}
+            </option>
+          </select>
+        </div>
+        <div v-if="isManager">
+          <label class="small muted" style="display: block">พนักงานขาย (Bplus)</label>
+          <select v-model="salespersonCode">
+            <option value="">ทุกคน</option>
+            <option v-for="sp in dimensions?.salespersons || []" :key="sp.salesperson_code" :value="sp.salesperson_code">
+              [{{ sp.salesperson_code }}] {{ sp.salesperson_name || 'ไม่ระบุชื่อ' }}
             </option>
           </select>
         </div>
@@ -57,14 +68,141 @@
           <label class="small muted" style="display: block">ค้นหาร้าน / รหัส ERP</label>
           <input v-model="customerSearch" placeholder="ชื่อร้านหรือรหัสลูกค้า" />
         </div>
+        <div v-if="routeCode || salespersonCode || customerSearch" style="align-self: flex-end">
+          <button type="button" class="btn light" @click="clearMatrixFilters">ล้างตัวกรอง</button>
+        </div>
       </div>
 
       <div v-if="!matrixRangeValid" class="placeholder">กรุณาเลือกช่วงวันที่ให้เหมาะกับรายงาน</div>
-      <div v-else-if="matrixLoading" class="placeholder">กำลังอ่านยอดจาก ERP mirror…</div>
+      <div v-else-if="matrixLoading && !matrix" class="placeholder">กำลังอ่านยอดจาก ERP mirror…</div>
       <div v-else-if="matrixError" class="error" role="alert">
         โหลดตารางยอดขายรายวันไม่สำเร็จ: {{ matrixErrorMessage?.message || 'ตรวจการเชื่อมต่อและลองรีเฟรช' }}
       </div>
       <template v-else>
+        <!-- Compact Summary + Route / Salesperson Breakdown (zero extra API calls) -->
+        <div v-if="matrix?.summary" class="matrix-summary-bar">
+          <div class="matrix-summary-stats">
+            <span class="tag blue">
+              ซื้อสุทธิรวม {{ fmt(matrix.summary.net_purchase_before_vat) }} ฿
+            </span>
+            <span class="small muted">
+              {{ fmt(matrix.summary.customer_count || 0) }} ร้าน ·
+              {{ fmt(matrix.summary.sale_invoice_count || 0) }} บิลขาย
+              <template v-if="Number(matrix.summary.return_count || 0) > 0">
+                · ลดหนี้ {{ fmt(matrix.summary.return_count) }} ใบ ({{ fmt(matrix.summary.return_amount_before_vat) }} ฿)
+              </template>
+            </span>
+            <span v-if="matrixFetching" class="tag orange">กำลังอัปเดต…</span>
+          </div>
+          <div class="matrix-summary-tabs">
+            <button
+              type="button"
+              class="btn"
+              :class="summaryTab === 'route' ? 'primary' : 'light'"
+              @click="summaryTab = summaryTab === 'route' ? 'hide' : 'route'"
+            >
+              🗺 สรุปตามสาย ({{ (matrix?.by_route || []).length }})
+            </button>
+            <button
+              type="button"
+              class="btn"
+              :class="summaryTab === 'salesperson' ? 'primary' : 'light'"
+              @click="summaryTab = summaryTab === 'salesperson' ? 'hide' : 'salesperson'"
+            >
+              🧑‍💼 สรุปตามเซลล์ ({{ (matrix?.by_salesperson || []).length }})
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="summaryTab === 'route' && (matrix?.by_route || []).length"
+          class="table-wrap mb-md"
+          style="max-height: 280px; overflow: auto"
+        >
+          <table class="table matrix-breakdown-table">
+            <thead>
+              <tr>
+                <th>สาย/พื้นที่ (คลิกเพื่อกรอง)</th>
+                <th style="text-align: right">ลูกค้า</th>
+                <th style="text-align: right">บิลขาย</th>
+                <th style="text-align: right">ขายก่อนคืน</th>
+                <th style="text-align: right">ลดหนี้</th>
+                <th style="text-align: right">ซื้อสุทธิก่อน VAT</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="r in matrix.by_route"
+                :key="`br-${r.route_code || 'blank'}`"
+                :class="['breakdown-row', { selected: routeCode !== '' && routeCode === r.route_code, clickable: Boolean(r.route_code) }]"
+                @click="r.route_code && toggleRouteFilter(r.route_code)"
+              >
+                <td>
+                  <b>[{{ r.route_code || '—' }}] {{ r.route_name || 'ไม่ระบุพื้นที่' }}</b>
+                  <span v-if="routeCode !== '' && routeCode === r.route_code" class="tag blue" style="margin-left: 6px">กำลังกรอง</span>
+                </td>
+                <td style="text-align: right">{{ fmt(r.customer_count) }}</td>
+                <td style="text-align: right">{{ fmt(r.sale_invoice_count) }}</td>
+                <td style="text-align: right">{{ fmt(r.gross_purchase_before_vat) }}</td>
+                <td style="text-align: right; color: var(--red)">
+                  {{ Number(r.return_amount_before_vat) ? `-${fmt(r.return_amount_before_vat)}` : '—' }}
+                </td>
+                <td style="text-align: right"><b>{{ fmt(r.net_purchase_before_vat) }}</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div
+          v-if="summaryTab === 'salesperson' && (matrix?.by_salesperson || []).length"
+          class="table-wrap mb-md"
+          style="max-height: 280px; overflow: auto"
+        >
+          <table class="table matrix-breakdown-table">
+            <thead>
+              <tr>
+                <th>พนักงานขาย (SLDETAIL{{ isManager ? ' · คลิกเพื่อกรอง' : '' }})</th>
+                <th style="text-align: right">ลูกค้า</th>
+                <th style="text-align: right">บิลขาย</th>
+                <th style="text-align: right">ขายก่อนคืน</th>
+                <th style="text-align: right">ลดหนี้</th>
+                <th style="text-align: right">ซื้อสุทธิก่อน VAT</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="sp in matrix.by_salesperson"
+                :key="`bsp-${sp.salesperson_code}`"
+                :class="[
+                  'breakdown-row',
+                  {
+                    selected: salespersonCode !== '' && salespersonCode === sp.salesperson_code,
+                    clickable: isManager && Boolean(sp.salesperson_code),
+                  },
+                ]"
+                @click="isManager && sp.salesperson_code && toggleSalespersonFilter(sp.salesperson_code)"
+              >
+                <td>
+                  <b>[{{ sp.salesperson_code }}] {{ sp.salesperson_name || 'ขายเอง' }}</b>
+                  <span
+                    v-if="salespersonCode !== '' && salespersonCode === sp.salesperson_code"
+                    class="tag blue"
+                    style="margin-left: 6px"
+                    >กำลังกรอง</span
+                  >
+                </td>
+                <td style="text-align: right">{{ fmt(sp.customer_count) }}</td>
+                <td style="text-align: right">{{ fmt(sp.sale_invoice_count) }}</td>
+                <td style="text-align: right">{{ fmt(sp.gross_purchase_before_vat) }}</td>
+                <td style="text-align: right; color: var(--red)">
+                  {{ Number(sp.return_amount_before_vat) ? `-${fmt(sp.return_amount_before_vat)}` : '—' }}
+                </td>
+                <td style="text-align: right"><b>{{ fmt(sp.net_purchase_before_vat) }}</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
         <div class="small muted" style="margin: 0 0 8px">
           พบ {{ fmt(matrix?.meta?.total_customers || 0) }} ร้าน · หน้า {{ matrix?.meta?.current_page || 1 }} /
           {{ matrix?.meta?.last_page || 1 }} · ช่วง {{ matrix?.filters?.from }} ถึง {{ matrix?.filters?.to }}
@@ -302,8 +440,10 @@ const now = new Date();
 const from = ref(isoDate(new Date(now.getFullYear(), now.getMonth(), 1)));
 const to = ref(isoDate(now));
 const routeCode = ref('');
+const salespersonCode = ref('');
 const sizeCode = ref('');
 const period = ref('day');
+const summaryTab = ref('route');
 const customerSearch = ref('');
 const productSearch = ref('');
 const page = ref(1);
@@ -327,6 +467,7 @@ const matrixUrl = computed(
     `/reports/customer-sales-matrix${qs({
       source_system: 'BPLUS',
       route_code: routeCode.value,
+      salesperson_code: salespersonCode.value,
       period: period.value,
       q: customerSearch.value,
       page: page.value,
@@ -336,6 +477,7 @@ const matrixUrl = computed(
 const {
   data: matrix,
   isLoading: matrixLoading,
+  isFetching: matrixFetching,
   isError: matrixError,
   error: matrixErrorMessage,
 } = useQuery({
@@ -345,13 +487,29 @@ const {
     from.value,
     to.value,
     routeCode.value,
+    salespersonCode.value,
     period.value,
     customerSearch.value,
     page.value,
   ]),
   queryFn: ({ signal }) => crmGet(matrixUrl.value, { signal }),
   enabled: matrixRangeValid,
+  placeholderData: (prev) => prev,
 });
+
+function toggleRouteFilter(code) {
+  routeCode.value = routeCode.value === code ? '' : code;
+}
+
+function toggleSalespersonFilter(code) {
+  salespersonCode.value = salespersonCode.value === code ? '' : code;
+}
+
+function clearMatrixFilters() {
+  routeCode.value = '';
+  salespersonCode.value = '';
+  customerSearch.value = '';
+}
 
 const { data: sizeProducts, refetch: refetchSizeProducts } = useQuery({
   queryKey: computed(() => ['crm', 'product-size-segments', 'BPLUS', productSearch.value]),
@@ -387,7 +545,7 @@ const matrixRows = computed(() => {
   return grouped;
 });
 
-watch([from, to, routeCode, period, customerSearch], () => {
+watch([from, to, routeCode, salespersonCode, period, customerSearch], () => {
   page.value = 1;
 });
 
@@ -450,3 +608,55 @@ const { data: fieldReport, isLoading: l2 } = useQuery({
 
 const isLoading = computed(() => l1.value && l2.value);
 </script>
+
+<style scoped>
+.matrix-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #f8fafd;
+}
+
+.matrix-summary-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.matrix-summary-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.matrix-summary-tabs .btn {
+  padding: 6px 11px;
+  min-height: 34px;
+  font-size: 13px;
+}
+
+.matrix-breakdown-table th,
+.matrix-breakdown-table td {
+  padding: 7px 10px;
+}
+
+.breakdown-row.clickable {
+  cursor: pointer;
+}
+
+.breakdown-row.clickable:hover td {
+  background: #eff6ff;
+}
+
+.breakdown-row.selected td {
+  background: #dbeafe;
+}
+</style>

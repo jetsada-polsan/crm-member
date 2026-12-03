@@ -324,6 +324,38 @@ final class SalesRules
     }
 
     /**
+     * Aggregated actual-sales header metrics keyed "source_system|erp_customer_code" for the given customers.
+     *
+     * Reads one cached map of every customer, refreshed after each ERP sync via stale-while-revalidate:
+     * computing it per page cost 120–300 ms on PostgreSQL whenever high-volume accounts appear on the page.
+     *
+     * @param  list<string>  $customerCodes
+     * @return array<string, object>
+     */
+    public static function customerActualInvoiceTotals(array $customerCodes): array
+    {
+        if ($customerCodes === []) {
+            return [];
+        }
+
+        $all = self::cacheRemember('customer_actual_invoice_totals_v2', 3600, static fn (): array => self::customerActualInvoiceSubquery()
+            ->get()
+            ->mapWithKeys(static fn (object $row): array => [
+                $row->source_system.'|'.$row->erp_customer_code => (array) $row,
+            ])
+            ->all());
+        $wanted = array_flip($customerCodes);
+        $matched = [];
+        foreach ($all as $key => $row) {
+            if (isset($wanted[substr($key, (int) strpos($key, '|') + 1)])) {
+                $matched[$key] = (object) $row;
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
      * Compute aggregate KPI breakdown using Before VAT as primary KPI,
      * separated VAT/Gross verification totals, reservation totals (207),
      * cancelled document counts, and excluded service/packaging deductions.

@@ -17,8 +17,8 @@ export function createAppQueryClient() {
   return new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 60_000,
-        gcTime: 10 * 60_000,
+        staleTime: 180_000,
+        gcTime: 20 * 60_000,
         retry: (failureCount, err) => {
           if (err?.status === 401 || err?.status === 403 || err?.status === 404 || err?.status === 422) {
             return false;

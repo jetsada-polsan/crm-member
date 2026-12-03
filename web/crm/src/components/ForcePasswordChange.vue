@@ -1,6 +1,15 @@
 <template>
   <main class="fpc">
     <form class="fpc-card card" autocomplete="on" @submit.prevent="submit">
+      <input
+        type="text"
+        :value="me?.email || ''"
+        autocomplete="username"
+        tabindex="-1"
+        aria-hidden="true"
+        readonly
+        style="position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px"
+      />
       <div class="fpc-icon" aria-hidden="true">🔐</div>
       <h1>ตั้งรหัสผ่านใหม่ก่อนใช้งาน</h1>
       <p class="muted">

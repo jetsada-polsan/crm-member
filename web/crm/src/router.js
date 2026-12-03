@@ -176,17 +176,50 @@ export function prefetchRouteView(name, { withData = false } = {}) {
       queryKey: ['crm', 'settings-overview'],
       queryFn: ({ signal }) => crmGet('/settings/overview', { signal }),
     });
+  } else if (name === 'products') {
+    crmQueryClient.prefetchQuery({
+      queryKey: ['crm', 'product-catalog', '', '', 1, 50],
+      queryFn: ({ signal }) => crmGet('/product-catalog?page=1&per_page=50', { signal }),
+    });
+  } else if (name === 'sync') {
+    crmQueryClient.prefetchQuery({
+      queryKey: ['crm', 'sync-status'],
+      queryFn: ({ signal }) => crmGet('/sync-monitor/status', { signal }),
+    });
+  } else if (name === 'reports') {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const fromIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    const toIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    crmQueryClient.prefetchQuery({
+      queryKey: ['crm', 'sales-dimensions', 'BPLUS'],
+      queryFn: ({ signal }) => crmGet('/reports/sales-dimensions?source_system=BPLUS', { signal }),
+    });
+    crmQueryClient.prefetchQuery({
+      queryKey: ['crm', 'customer-sales-matrix', fromIso, toIso, '', '', 'day', '', 1],
+      queryFn: ({ signal }) =>
+        crmGet(
+          `/reports/customer-sales-matrix?from=${fromIso}&to=${toIso}&source_system=BPLUS&route_code=&salesperson_code=&period=day&q=&page=1&per_page=200`,
+          { signal }
+        ),
+    });
+    crmQueryClient.prefetchQuery({
+      queryKey: ['crm', 'recon', fromIso, toIso],
+      queryFn: ({ signal }) => crmGet(`/reports/reconciliation?from=${fromIso}&to=${toIso}&format=json`, { signal }),
+    });
   }
 }
 
 const NEXT_LIKELY = {
-  dashboard: ['customers', 'pipeline', 'visits', 'customer-360'],
+  dashboard: ['customers', 'products', 'reports', 'visits'],
   customers: ['customer-360', 'visits', 'map'],
   pipeline: ['customers', 'erp-requests', 'matching'],
   'erp-requests': ['matching', 'customer-360', 'erp-customers'],
   matching: ['customer-360', 'erp-requests', 'erp-customers'],
   members: ['loyalty', 'rewards', 'line-inbox'],
   visits: ['followups', 'plans', 'map'],
+  reports: ['customers', 'dashboard', 'settings'],
+  products: ['customers', 'dashboard'],
 };
 
 let idleTimer = null;

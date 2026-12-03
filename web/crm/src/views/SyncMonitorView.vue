@@ -511,16 +511,23 @@
               </button>
             </div>
 
-            <div class="row-between mt-md" style="padding-top: 12px; border-top: 1px solid var(--border)">
-              <span class="small muted">สอบทานบิลย้อนหลังทั้งชุดให้ตรงกับ Bplus 100%</span>
-              <button
-                type="button"
-                class="btn light"
-                :disabled="busy"
-                @click="runSync('invoices', { fullReconcile: true })"
-              >
-                🔄 สอบทานบิลทั้งหมด
-              </button>
+            <div class="row-between mt-md" style="padding-top: 12px; border-top: 1px solid var(--border); gap: 8px; flex-wrap: wrap">
+              <span class="small muted">
+                ตรวจ 7 วันจะดึงเอกสารปี 2026 ที่ Bplus แก้ไขล่าสุดในช่วงนั้น (ยอด/สถานะ/เซลล์) โดยไม่รีเซ็ต cursor หลัก
+              </span>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                <button type="button" class="btn primary" :disabled="busy" @click="runChangedInvoiceSync">
+                  ⟳ ตรวจบิลที่ Bplus แก้ย้อนหลัง 7 วัน
+                </button>
+                <button
+                  type="button"
+                  class="btn light"
+                  :disabled="busy"
+                  @click="runSync('invoices', { fullReconcile: true })"
+                >
+                  🔄 สอบทานบิลทั้งหมด
+                </button>
+              </div>
             </div>
 
             <div v-if="syncProgress" class="notice mt-md" role="status" aria-live="polite" style="margin-bottom: 0">
@@ -669,9 +676,9 @@ async function runAction(path, label) {
   }
 }
 
-async function runSync(kind, { fullReconcile = false } = {}) {
+async function runSync(kind, { fullReconcile = false, modifiedSince = null } = {}) {
   busy.value = true;
-  const thLabel = kindLabel(kind);
+  const thLabel = modifiedSince ? 'ตรวจบิลที่แก้ย้อนหลัง' : kindLabel(kind);
   syncProgress.value = `กำลังซิงก์ ${thLabel}...`;
   previewRows.value = [];
   let afterKey = null;
@@ -687,6 +694,7 @@ async function runSync(kind, { fullReconcile = false } = {}) {
       const body = { limit };
       if (afterKey !== null) body.after_key = afterKey;
       if (kind === 'invoices' && fullReconcile) body.full_reconcile = true;
+      if (kind === 'invoices' && modifiedSince) body.modified_since = modifiedSince;
 
       const res = await crmMutate(`/sync-monitor/sync/${kind}`, 'POST', body);
       if (res.ok === false) throw new Error(`พบข้อผิดพลาด ${res.row_errors ?? 0} รายการ`);
@@ -705,7 +713,11 @@ async function runSync(kind, { fullReconcile = false } = {}) {
       afterKey = next;
     }
 
-    const label = fullReconcile ? 'สอบทานบิลทั้งหมด' : `ซิงก์ ${thLabel}`;
+    const label = fullReconcile
+      ? 'สอบทานบิลทั้งหมด'
+      : modifiedSince
+        ? 'ตรวจบิลที่ Bplus แก้ย้อนหลัง 7 วัน'
+        : `ซิงก์ ${thLabel}`;
     toast.success(
       label,
       `ดึง ${fetched.toLocaleString()} · ใหม่ ${inserted.toLocaleString()} · อัปเดต ${updated.toLocaleString()}${skipped ? ` · ข้าม ${skipped.toLocaleString()}` : ''}`
@@ -713,12 +725,19 @@ async function runSync(kind, { fullReconcile = false } = {}) {
     await refetch();
     invalidateCrmData(['dashboard', 'customers', 'master', 'settings-overview']);
   } catch (err) {
-    toast.error(`ซิงก์ ${thLabel} ไม่สำเร็จ`, err);
+    toast.error(`${modifiedSince ? 'ตรวจบิลที่แก้ย้อนหลัง' : `ซิงก์ ${thLabel}`} ไม่สำเร็จ`, err);
     await refetch();
   } finally {
     busy.value = false;
     syncProgress.value = '';
   }
+}
+
+function runChangedInvoiceSync() {
+  const since = new Date();
+  since.setDate(since.getDate() - 7);
+  const date = `${since.getFullYear()}-${String(since.getMonth() + 1).padStart(2, '0')}-${String(since.getDate()).padStart(2, '0')}`;
+  return runSync('invoices', { modifiedSince: `${date} 00:00:00` });
 }
 </script>
 

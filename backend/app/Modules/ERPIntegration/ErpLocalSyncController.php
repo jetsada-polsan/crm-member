@@ -7,6 +7,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -55,7 +56,7 @@ final class ErpLocalSyncController
     {
         $this->requireAdmin();
 
-        $erpSnapshot = SalesRules::cacheRemember('sync_monitor_snapshot', 15, static function (): array {
+        $erpSnapshot = SalesRules::cacheRemember('sync_monitor_snapshot', 300, static function (): array {
             $invCounts = DB::table('erp_sales_invoices')->selectRaw("
                 COUNT(*) as invoices,
                 COALESCE(SUM(CASE WHEN doc_category = 'reservation' THEN 1 ELSE 0 END), 0) as reservations,
@@ -63,11 +64,16 @@ final class ErpLocalSyncController
                 COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) as cancelled_invoices
             ")->first();
 
+            // Full COUNT(*) over 1.1M+ erp_sales_items lines takes >4s on PostgreSQL; use pg_class.reltuples estimate on pgsql.
+            $salesItemsCount = DB::connection()->getDriverName() === 'pgsql'
+                ? (int) (DB::selectOne("SELECT GREATEST(reltuples::bigint, 0) AS cnt FROM pg_class WHERE oid = 'erp_sales_items'::regclass")->cnt ?? 0)
+                : DB::table('erp_sales_items')->count();
+
             $counts = [
                 'customers' => CustomerAccess::applyActiveCustomerFilter(DB::table('erp_customers'), 'erp_customers', false)->count(),
                 'products' => DB::table('erp_products')->count(),
                 'invoices' => (int) ($invCounts->invoices ?? 0),
-                'sales_items' => DB::table('erp_sales_items')->count(),
+                'sales_items' => $salesItemsCount,
                 'salespersons' => DB::table('erp_salespersons')->count(),
                 'members' => DB::table('erp_members')->count(),
                 'reservations' => (int) ($invCounts->reservations ?? 0),
@@ -90,12 +96,12 @@ final class ErpLocalSyncController
             ->orderByDesc('b.id')
             ->limit(15)
             ->get(['b.id', 'b.batch_id', 'b.source_system', 'b.kind', 'b.record_count', 'b.created_at']);
-        $latestByKind = $realBatches()
+        $latestByKindRows = $realBatches()
             ->selectRaw('b.kind, COUNT(*) as batch_count, COALESCE(SUM(b.record_count), 0) as total_records, MAX(b.created_at) as last_received_at')
             ->groupBy('b.kind')
-            ->get()
-            ->keyBy('kind');
-        $totalBatches = $realBatches()->count();
+            ->get();
+        $totalBatches = (int) $latestByKindRows->sum('batch_count');
+        $latestByKind = $latestByKindRows->keyBy('kind');
         $lastPullByKind = DB::table('sync_runs')
             ->where('status', 'success')
             ->whereIn('kind', self::DATA_KINDS)
@@ -121,31 +127,39 @@ final class ErpLocalSyncController
         }
 
         $sqlReachable = $this->checkOfficeSqlReachable();
-        $bridge = [
-            'reachable' => false,
-            'sql_configured' => false,
-            'sql_reachable' => $sqlReachable,
-            'detail' => 'ใช้โหมด Push API (ไม่ต้องต่อ VPN)',
-        ];
-        try {
-            $res = Http::withHeaders($this->bridgeHeaders())->timeout(2)->get($this->bridgeUrl('/health'));
-            if ($res->successful()) {
-                $json = $res->json() ?? [];
-                $bridge = [
-                    'reachable' => true,
-                    'sql_configured' => (bool) ($json['sql_configured'] ?? false),
-                    'sql_reachable' => $sqlReachable,
-                    'driver' => $json['driver'] ?? null,
-                    'detail' => $sqlReachable === false
-                        ? 'อยู่นอกวงแลนออฟฟิศ — ใช้ Push API ผ่าน HTTPS แทน'
-                        : ($json['message'] ?? 'Local Windows bridge ready'),
-                ];
-            } else {
-                $bridge['detail'] = 'Bridge HTTP '.$res->status();
+        $probeBridge = function () use ($sqlReachable): array {
+            $bridge = [
+                'reachable' => false,
+                'sql_configured' => false,
+                'sql_reachable' => $sqlReachable,
+                'detail' => 'ใช้โหมด Push API (ไม่ต้องต่อ VPN)',
+            ];
+            try {
+                $res = Http::withHeaders($this->bridgeHeaders())->timeout(1)->get($this->bridgeUrl('/health'));
+                if ($res->successful()) {
+                    $json = $res->json() ?? [];
+                    $bridge = [
+                        'reachable' => true,
+                        'sql_configured' => (bool) ($json['sql_configured'] ?? false),
+                        'sql_reachable' => $sqlReachable,
+                        'driver' => $json['driver'] ?? null,
+                        'detail' => $sqlReachable === false
+                            ? 'อยู่นอกวงแลนออฟฟิศ — ใช้ Push API ผ่าน HTTPS แทน'
+                            : ($json['message'] ?? 'Local Windows bridge ready'),
+                    ];
+                } else {
+                    $bridge['detail'] = 'Bridge HTTP '.$res->status();
+                }
+            } catch (Throwable $e) {
+                $bridge['detail'] = 'ไม่ได้เปิด Local Bridge (พร้อมรับข้อมูลผ่าน Push API)';
             }
-        } catch (Throwable $e) {
-            $bridge['detail'] = 'ไม่ได้เปิด Local Bridge (พร้อมรับข้อมูลผ่าน Push API)';
-        }
+
+            return $bridge;
+        };
+
+        $bridge = app()->environment('testing')
+            ? $probeBridge()
+            : Cache::remember('popstar:local_bridge_health', 15, $probeBridge);
 
         $syncToken = (string) config('popstar.sync_api_token', '');
 
@@ -349,12 +363,14 @@ final class ErpLocalSyncController
         $this->requireAdmin();
 
         $afterKey = $request->input('after_key');
+        $modifiedSince = $request->filled('modified_since') ? (string) $request->input('modified_since') : null;
         $result = $this->bridgeSync->syncPage(
             $kind,
             $request->has('limit') ? (int) $request->input('limit') : null,
             $afterKey === null ? null : (int) $afterKey,
             $request->boolean('full_reconcile'),
             Auth::guard('staff')->id(),
+            $modifiedSince,
         );
 
         return response()->json($result['body'], $result['http_status']);

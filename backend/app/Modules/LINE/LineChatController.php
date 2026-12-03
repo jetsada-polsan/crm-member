@@ -205,6 +205,30 @@ final class LineChatController
             ->limit(250)
             ->get();
 
+        $phoneMatchCandidates = [];
+        if (in_array($user->role, ['admin', 'manager'], true) && $thread->requested_member_phone) {
+            $requestedPhone = $this->normalizeThaiPhone((string) $thread->requested_member_phone);
+            if ($requestedPhone !== null) {
+                $phoneMatchCandidates = DB::table('erp_customers')
+                    ->where('phone', 'like', '%'.substr($requestedPhone, -4))
+                    ->select('id', 'source_system', 'erp_customer_code', 'customer_name', 'phone')
+                    ->orderBy('source_system')
+                    ->orderBy('erp_customer_code')
+                    ->limit(100)
+                    ->get()
+                    ->filter(fn (object $customer): bool => $this->normalizeThaiPhone((string) $customer->phone) === $requestedPhone)
+                    ->map(fn (object $customer): array => [
+                        'id' => (int) $customer->id,
+                        'source_system' => $customer->source_system,
+                        'erp_customer_code' => $customer->erp_customer_code,
+                        'customer_name' => $customer->customer_name,
+                        'phone' => $customer->phone,
+                    ])
+                    ->values()
+                    ->all();
+            }
+        }
+
         $customerSnapshot = null;
         if ($thread->erp_customer_id && $thread->erp_customer_code) {
             $source = $thread->erp_source_system ?: 'BPLUS';
@@ -248,8 +272,19 @@ final class LineChatController
         return response()->json([
             'thread' => $thread,
             'messages' => $messages,
+            'phone_match_candidates' => $phoneMatchCandidates,
             'customer_snapshot' => $customerSnapshot,
         ]);
+    }
+
+    private function normalizeThaiPhone(string $phone): ?string
+    {
+        $digits = preg_replace('/\D+/', '', $phone) ?? '';
+        if (strlen($digits) === 11 && str_starts_with($digits, '66')) {
+            $digits = '0'.substr($digits, 2);
+        }
+
+        return strlen($digits) === 10 && str_starts_with($digits, '0') ? $digits : null;
     }
 
     public function reply(Request $request, int $threadId): JsonResponse
@@ -447,6 +482,9 @@ final class LineChatController
             'created_at' => $currentLine->created_at ?? $now,
         ]);
 
+        // Credit the shop's existing invoices, as the other verification paths do.
+        InvoicePointsSynchronizer::syncCustomer((string) $customer->source_system, (string) $customer->erp_customer_code, $now);
+
         return (int) $memberId;
     }
 
@@ -481,9 +519,6 @@ final class LineChatController
 
         return response()->json(['ok' => true]);
     }
-
-        // Credit the shop's existing invoices, as the other verification paths do.
-        InvoicePointsSynchronizer::syncCustomer((string) $customer->source_system, (string) $customer->erp_customer_code, $now);
 
     public function simulateIncoming(Request $request): JsonResponse
     {

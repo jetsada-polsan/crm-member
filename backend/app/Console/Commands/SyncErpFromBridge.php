@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\Log;
     {--kind=* : Kinds to sync (salespersons, customers, products, members, invoices); default is all}
     {--max-pages=50 : Upper bound on bridge pages per kind for one run}
     {--rescan-days= : Invoices only: re-read every bill dated within this many days so Bplus edits are refreshed}
-    {--after-key= : Invoices only: re-read bills from this Bplus DI_KEY onward (bootstrap a rescan)}')]
+    {--after-key= : Invoices only: re-read bills from this Bplus DI_KEY onward (bootstrap a rescan)}
+    {--modified-since= : Invoices only: re-read 2026 bills with Bplus DI_UPD_DATE >= YYYY-MM-DD (does not advance cursor)}')]
 #[Description('Pull ERP data from the local Bplus bridge into the CRM mirror (skips quietly when the office SQL Server is unreachable)')]
 class SyncErpFromBridge extends Command
 {
@@ -40,6 +41,18 @@ class SyncErpFromBridge extends Command
 
         $rescanDays = $this->option('rescan-days');
         $afterKeyOption = $this->option('after-key');
+        $modifiedSinceOption = $this->option('modified-since');
+        $modifiedSince = null;
+        if ($modifiedSinceOption !== null && trim((string) $modifiedSinceOption) !== '') {
+            $rawSince = trim((string) $modifiedSinceOption);
+            $parsedSince = \DateTimeImmutable::createFromFormat('!Y-m-d', $rawSince);
+            if (! $parsedSince || $parsedSince->format('Y-m-d') !== $rawSince || $rawSince < '2026-01-01') {
+                $this->error('--modified-since must be a valid YYYY-MM-DD date on or after 2026-01-01.');
+
+                return self::INVALID;
+            }
+            $modifiedSince = $rawSince.' 00:00:00';
+        }
         foreach (['rescan-days' => $rescanDays, 'after-key' => $afterKeyOption] as $name => $value) {
             if ($value !== null && ! ctype_digit((string) $value)) {
                 $this->error("--{$name} must be a whole number.");
@@ -61,8 +74,13 @@ class SyncErpFromBridge extends Command
             $limit = self::PAGE_LIMITS[$kind] ?? self::DEFAULT_PAGE_LIMIT;
             $label = $kind;
             $startAfterKey = null;
+            $kindModifiedSince = null;
 
-            if ($kind === 'invoices' && $afterKeyOption !== null) {
+            if ($kind === 'invoices' && $modifiedSince !== null) {
+                $kindModifiedSince = $modifiedSince;
+                $startAfterKey = $afterKeyOption !== null ? (int) $afterKeyOption : 0;
+                $label = "invoices (modified since {$modifiedSince})";
+            } elseif ($kind === 'invoices' && $afterKeyOption !== null) {
                 $startAfterKey = (int) $afterKeyOption;
                 $label = "invoices (from key {$startAfterKey})";
             } elseif ($kind === 'invoices' && $rescanDays !== null) {
@@ -75,7 +93,7 @@ class SyncErpFromBridge extends Command
                 $label = "invoices (rescan {$rescanDays} days from key {$startAfterKey})";
             }
 
-            $totals = $bridgeSync->syncAll($kind, $maxPages, $limit, null, $startAfterKey);
+            $totals = $bridgeSync->syncAll($kind, $maxPages, $limit, null, $startAfterKey, $kindModifiedSince);
             $summary = sprintf(
                 '%s %s: pages %d, fetched %d, new %d, updated %d, skipped %d',
                 now()->toDateTimeString(),

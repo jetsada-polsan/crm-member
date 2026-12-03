@@ -11,17 +11,27 @@ use Illuminate\Support\Str;
 
 /**
  * Single rule for which ERP customers, reservations (ใบจอง), and invoices a staff user may see:
- * - Admins/managers see everything in the system.
- * - Sales reps see ONLY data tied to their salesperson_code and auto-linked reservation_doc_types (ใบจอง)
- *   discovered directly from erp_sales_invoices (DT_PROPERTIES = 207).
+ * - Admins/managers/executives see everything in the system.
+ * - Sales reps are scoped strictly by their Bplus salesperson_code:
+ *   - Customers: ARFILE.AR_SLMNCODE = salesperson_code (plus unassigned '0'/blank debtors the rep has sold to).
+ *   - Sales/Returns/Reservations: document salesperson_code (SLDETAIL / AROE_SLMN) = salesperson_code.
+ *   Reservation doc_types (Bxx) identify delivery trucks/drivers and do NOT grant customer or sales access.
  */
 final class CustomerAccess
 {
     private static ?array $reservationMapMemo = null;
 
+    /** @var list<int>|null */
+    private static ?array $inactiveCustIdsMemo = null;
+
+    /** @var array<string, list<int>> */
+    private static array $unassignedCustIdsMemo = [];
+
     public static function clearCache(): void
     {
         self::$reservationMapMemo = null;
+        self::$inactiveCustIdsMemo = null;
+        self::$unassignedCustIdsMemo = [];
     }
 
     public const DEFAULT_EXECUTIVES = [
@@ -67,7 +77,7 @@ final class CustomerAccess
         $compute = static function (): array {
             $rows = DB::table('erp_sales_invoices')
                 ->where('dt_properties', 207)
-                ->where('status', '!=', 'cancelled')
+                ->where('status', 'reserved')
                 ->whereNotNull('doc_type')
                 ->where('doc_type', '!=', '')
                 ->whereNotNull('salesperson_code')
@@ -126,7 +136,7 @@ final class CustomerAccess
             ];
         };
 
-        $map = SalesRules::cacheRemember('reservation_sp_map', 120, $compute, allowStale: false);
+        $map = SalesRules::cacheRemember('reservation_sp_map', 3600, $compute, allowStale: true);
         if (! app()->runningUnitTests()) {
             self::$reservationMapMemo = $map;
         }
@@ -172,15 +182,20 @@ final class CustomerAccess
             return [];
         }
 
+        $explicitDocs = self::parseDocTypes($u->reservation_doc_types ?? null);
+        $spCode = trim((string) ($u->salesperson_code ?? ''));
+        if ($explicitDocs === [] && ($spCode === '' || $spCode === '0')) {
+            return [];
+        }
+
         $docs = [];
         $map = self::discoverReservationSalespersonMap();
-        foreach (self::parseDocTypes($u->reservation_doc_types ?? null) as $d) {
+        foreach ($explicitDocs as $d) {
             if (! in_array($d, $map['ambiguous_docs'], true)) {
                 $docs[$d] = $d;
             }
         }
 
-        $spCode = trim((string) ($u->salesperson_code ?? ''));
         if ($spCode !== '' && $spCode !== '0') {
             foreach ($map['sp_to_docs'][$spCode] ?? [] as $autoDoc) {
                 $docs[$autoDoc] = $autoDoc;
@@ -407,40 +422,70 @@ final class CustomerAccess
     ];
 
     /**
+     * IDs of closed/disabled rows in erp_customers (AR_ENABLE <> 'Y' or closed Thai name markers).
+     * Cached per ERP sync version (allowStale: false) so callers filter by fast integer NOT IN
+     * instead of repeating 9 UTF-8 Thai NOT LIKE scans on every request.
+     *
+     * @return list<int>
+     */
+    private static function inactiveErpCustomerIds(): array
+    {
+        if (! app()->runningUnitTests() && self::$inactiveCustIdsMemo !== null) {
+            return self::$inactiveCustIdsMemo;
+        }
+
+        $compute = static function (): array {
+            return DB::table('erp_customers')
+                ->where(static function (Builder $w): void {
+                    $w->where(static function (Builder $en): void {
+                        $en->whereNotNull('ar_enable')
+                            ->whereRaw("TRIM(ar_enable) != ''")
+                            ->whereRaw("UPPER(TRIM(ar_enable)) != 'Y'");
+                    });
+                    foreach (self::CLOSED_CUSTOMER_KEYWORDS as $kw) {
+                        $w->orWhere('customer_name', 'like', '%'.$kw.'%');
+                    }
+                })
+                ->pluck('id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+        };
+
+        $ids = SalesRules::cacheRemember('inactive_erp_customer_ids', 3600, $compute, allowStale: false);
+        if (! app()->runningUnitTests()) {
+            self::$inactiveCustIdsMemo = $ids;
+        }
+
+        return $ids;
+    }
+
+    /**
      * Exclude ERP customers that are closed/disabled in Bplus (AR_ENABLE <> 'Y' or cancelled/closed name markers).
      */
     public static function applyActiveCustomerFilter(Builder $query, string $alias = 'erp_customers', bool $allowNull = false): Builder
     {
-        // All CLOSED_CUSTOMER_KEYWORDS are Thai characters (caseless), so LIKE is identical to ILIKE and ~10x faster on PostgreSQL.
-        $colEnable = "{$alias}.ar_enable";
-        $colName = "{$alias}.customer_name";
+        $inactiveIds = self::inactiveErpCustomerIds();
+        if ($inactiveIds === []) {
+            return $query;
+        }
+
         $colId = "{$alias}.id";
-
-        $applyChecks = static function (Builder $w) use ($colEnable, $colName): void {
-            $w->where(function (Builder $en) use ($colEnable): void {
-                $en->whereNull($colEnable)
-                    ->orWhereRaw("UPPER(TRIM({$colEnable})) = 'Y'")
-                    ->orWhereRaw("TRIM({$colEnable}) = ''");
-            });
-
-            foreach (self::CLOSED_CUSTOMER_KEYWORDS as $kw) {
-                $w->where(function (Builder $nw) use ($colName, $kw): void {
-                    $nw->whereNull($colName)
-                        ->orWhere($colName, 'not like', '%'.$kw.'%');
-                });
+        $applyNotIn = static function (Builder $w) use ($colId, $inactiveIds): void {
+            foreach (array_chunk($inactiveIds, 500) as $chunk) {
+                $w->whereNotIn($colId, $chunk);
             }
         };
 
         if ($allowNull) {
-            return $query->where(function (Builder $outer) use ($colId, $applyChecks): void {
+            return $query->where(static function (Builder $outer) use ($colId, $applyNotIn): void {
                 $outer->whereNull($colId)
-                    ->orWhere(function (Builder $inner) use ($applyChecks): void {
-                        $applyChecks($inner);
+                    ->orWhere(static function (Builder $inner) use ($applyNotIn): void {
+                        $applyNotIn($inner);
                     });
             });
         }
 
-        return $query->where($applyChecks);
+        return $query->where($applyNotIn);
     }
 
     public static function isClosedCustomerRecord(?string $arEnable, ?string $customerName): bool
@@ -469,8 +514,8 @@ final class CustomerAccess
     }
 
     /**
-     * Restrict an erp_customers query to customers belonging to the salesperson's
-     * salesperson_code OR appearing in their bound/auto-linked reservation_doc_types (ใบจอง).
+     * Restrict an erp_customers query to customers owned by the salesperson's Bplus salesperson_code
+     * (AR_SLMNCODE), plus unassigned ('0'/blank) debtors to whom the salesperson has actual posted sales.
      */
     public static function applyCustomerScope(Builder $query, string $alias = 'erp_customers', ?object $user = null): Builder
     {
@@ -480,14 +525,13 @@ final class CustomerAccess
         }
 
         $spCode = self::salespersonCode($u);
-        $docTypes = self::reservationDocTypes($u);
 
-        if ($spCode === null && $docTypes === []) {
+        if ($spCode === null) {
             return $query->whereRaw('1 = 0');
         }
 
-        return $query->where(function ($w) use ($alias, $spCode, $docTypes): void {
-            self::addErpCustomerOwnershipClauses($w, $alias, $spCode, $docTypes);
+        return $query->where(function ($w) use ($alias, $spCode): void {
+            self::addErpCustomerOwnershipClauses($w, $alias, $spCode);
         });
     }
 
@@ -510,19 +554,16 @@ final class CustomerAccess
         }
 
         $spCode = self::salespersonCode($u);
-        $docTypes = self::reservationDocTypes($u);
         $userId = (int) $u->id;
 
-        return $query->where(function ($w) use ($erpAlias, $leadAlias, $spCode, $docTypes, $userId): void {
+        return $query->where(function ($w) use ($erpAlias, $leadAlias, $spCode, $userId): void {
             $w->where("{$leadAlias}.owner_staff_id", $userId);
             if ($spCode !== null) {
                 $w->orWhere("{$leadAlias}.assigned_salesperson_code", $spCode);
-            }
-            if ($spCode !== null || $docTypes !== []) {
-                $w->orWhere(function ($erpW) use ($erpAlias, $spCode, $docTypes): void {
+                $w->orWhere(function ($erpW) use ($erpAlias, $spCode): void {
                     $erpW->whereNotNull("{$erpAlias}.id")
-                        ->where(function ($inner) use ($erpAlias, $spCode, $docTypes): void {
-                            self::addErpCustomerOwnershipClauses($inner, $erpAlias, $spCode, $docTypes);
+                        ->where(function ($inner) use ($erpAlias, $spCode): void {
+                            self::addErpCustomerOwnershipClauses($inner, $erpAlias, $spCode);
                         });
                 });
             }
@@ -552,7 +593,9 @@ final class CustomerAccess
     }
 
     /**
-     * Restrict an erp_sales_invoices query so salespersons only see their own sales and reservations.
+     * Restrict an erp_sales_invoices query so salespersons only see bills credited directly
+     * to their Bplus salesperson_code (SLDETAIL on sales/returns, AROE_SLMN on reservations),
+     * matching Bplus salesperson commission reports 100%.
      */
     public static function applyInvoiceScope(
         Builder $query,
@@ -565,68 +608,65 @@ final class CustomerAccess
         }
 
         $spCode = self::salespersonCode($u);
-        $docTypes = self::reservationDocTypes($u);
 
-        if ($spCode === null && $docTypes === []) {
+        if ($spCode === null) {
             return $query->whereRaw('1 = 0');
         }
 
-        return $query->where(function ($w) use ($invAlias, $spCode, $docTypes): void {
-            if ($spCode !== null) {
-                $w->orWhere("{$invAlias}.salesperson_code", $spCode)
-                    ->orWhereExists(function ($sub) use ($invAlias, $spCode): void {
-                        $sub->select(DB::raw(1))
-                            ->from('erp_customers as sc_sp')
-                            ->whereColumn('sc_sp.source_system', "{$invAlias}.source_system")
-                            ->whereColumn('sc_sp.erp_customer_code', "{$invAlias}.erp_customer_code")
-                            ->where('sc_sp.salesperson_code', $spCode);
-                    });
-            }
-
-            if ($docTypes !== []) {
-                $w->orWhereExists(function ($sub) use ($invAlias, $docTypes): void {
-                    $sub->select(DB::raw(1))
-                        ->from('erp_sales_invoices as r_inv')
-                        ->whereColumn('r_inv.source_system', "{$invAlias}.source_system")
-                        ->whereColumn('r_inv.erp_customer_code', "{$invAlias}.erp_customer_code")
-                        ->where('r_inv.dt_properties', 207)
-                        ->where('r_inv.status', '!=', 'cancelled')
-                        ->whereIn('r_inv.doc_type', $docTypes);
-                });
-            }
-        });
+        return $query->where("{$invAlias}.salesperson_code", $spCode);
     }
 
     /**
-     * @param  list<string>  $docTypes
+     * Unassigned ('0'/blank AR_SLMNCODE) erp_customers.id values to whom this salesperson
+     * has actual posted sales. Cached per salesperson_code (allowStale: false) so customer
+     * list queries avoid running a correlated EXISTS across ~433k invoice rows on every page load.
+     *
+     * @return list<int>
      */
+    private static function unassignedCustomerIdsForSalesperson(string $spCode): array
+    {
+        if (! app()->runningUnitTests() && array_key_exists($spCode, self::$unassignedCustIdsMemo)) {
+            return self::$unassignedCustIdsMemo[$spCode];
+        }
+
+        $compute = static function () use ($spCode): array {
+            $sub = DB::table('erp_sales_invoices as s_inv')
+                ->where('s_inv.salesperson_code', $spCode)
+                ->select('s_inv.source_system', 's_inv.erp_customer_code')
+                ->distinct();
+            SalesRules::applyActualSalesScope($sub, 's_inv');
+
+            return DB::table('erp_customers as u_c')
+                ->joinSub($sub, 's_inv', static function ($join): void {
+                    $join->on('s_inv.source_system', '=', 'u_c.source_system')
+                        ->on('s_inv.erp_customer_code', '=', 'u_c.erp_customer_code');
+                })
+                ->where(static function (Builder $spBlank): void {
+                    $spBlank->whereNull('u_c.salesperson_code')
+                        ->orWhereRaw("TRIM(u_c.salesperson_code) IN ('', '0')");
+                })
+                ->pluck('u_c.id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+        };
+
+        $ids = SalesRules::cacheRemember('sp_unassigned_cust_ids:'.$spCode, 3600, $compute, allowStale: false);
+        if (! app()->runningUnitTests()) {
+            self::$unassignedCustIdsMemo[$spCode] = $ids;
+        }
+
+        return $ids;
+    }
+
     private static function addErpCustomerOwnershipClauses(
         Builder $w,
         string $alias,
-        ?string $spCode,
-        array $docTypes
+        string $spCode
     ): void {
-        if ($spCode !== null) {
-            $w->orWhere("{$alias}.salesperson_code", $spCode)
-                ->orWhereExists(function ($sub) use ($alias, $spCode): void {
-                    $sub->select(DB::raw(1))
-                        ->from('erp_sales_invoices as s_inv')
-                        ->whereColumn('s_inv.source_system', "{$alias}.source_system")
-                        ->whereColumn('s_inv.erp_customer_code', "{$alias}.erp_customer_code")
-                        ->where('s_inv.salesperson_code', $spCode);
-                });
-        }
-
-        if ($docTypes !== []) {
-            $w->orWhereExists(function ($sub) use ($alias, $docTypes): void {
-                $sub->select(DB::raw(1))
-                    ->from('erp_sales_invoices as r_inv')
-                    ->whereColumn('r_inv.source_system', "{$alias}.source_system")
-                    ->whereColumn('r_inv.erp_customer_code', "{$alias}.erp_customer_code")
-                    ->where('r_inv.dt_properties', 207)
-                    ->where('r_inv.status', '!=', 'cancelled')
-                    ->whereIn('r_inv.doc_type', $docTypes);
-            });
+        $extraIds = self::unassignedCustomerIdsForSalesperson($spCode);
+        $w->where("{$alias}.salesperson_code", $spCode);
+        foreach (array_chunk($extraIds, 500) as $chunk) {
+            $w->orWhereIn("{$alias}.id", $chunk);
         }
     }
 }

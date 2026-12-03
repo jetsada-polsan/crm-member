@@ -43,6 +43,7 @@ final class StaffAuthController
             'redirect_path' => '/dashboard',
             'name' => $user->name,
             'role' => $user->role,
+            'can_manage_product_images' => (bool) $user->can_manage_product_images,
             'salesperson_code' => CustomerAccess::salespersonCode($user),
             'reservation_doc_types' => CustomerAccess::reservationDocTypes($user),
             'must_change_password' => (bool) $user->must_change_password,
@@ -103,6 +104,7 @@ final class StaffAuthController
             'name' => $u->name,
             'email' => $u->email,
             'role' => $u->role,
+            'can_manage_product_images' => (bool) $u->can_manage_product_images,
             'salesperson_code' => CustomerAccess::salespersonCode($u),
             'reservation_doc_types' => CustomerAccess::reservationDocTypes($u),
             'must_change_password' => (bool) $u->must_change_password,
@@ -119,6 +121,9 @@ final class StaffAuthController
         }
 
         $lower = mb_strtolower($ident, 'UTF-8');
+        if ($lower === 'admin') {
+            return 'admin@popstar.local';
+        }
         foreach (CustomerAccess::DEFAULT_EXECUTIVES as $exec) {
             if ($lower === $exec['slug'] || in_array($lower, array_map(static fn ($a) => mb_strtolower($a, 'UTF-8'), $exec['aliases']), true)) {
                 return $exec['email'];
@@ -133,8 +138,9 @@ final class StaffAuthController
             ->orWhere('reservation_doc_types', 'LIKE', $upper.',%')
             ->orWhere('reservation_doc_types', 'LIKE', '%,'.$upper)
             ->orWhere('reservation_doc_types', 'LIKE', '%,'.$upper.',%')
-            ->orWhere('name', $ident)
-            ->orWhere('name', 'LIKE', $ident.' (%')
+            ->orWhereRaw('LOWER(name) = ?', [$lower])
+            ->orWhereRaw('LOWER(name) LIKE ?', [$lower.' (%'])
+            ->orderBy('id')
             ->first();
 
         if ($byCode) {

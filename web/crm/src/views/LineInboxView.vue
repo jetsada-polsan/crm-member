@@ -211,6 +211,41 @@
               · {{ activeThread.member_account_id ? 'ยืนยันสมาชิกแล้ว' : 'รอตรวจสอบเจ้าของร้าน' }}
             </div>
 
+            <div
+              v-if="canVerify && activeThread.requested_member_phone && !activeThread.member_account_id"
+              class="phone-match-card"
+            >
+              <div class="phone-match-title">ผลเทียบเบอร์กับฐานลูกหนี้</div>
+              <p v-if="phoneMatchCandidates.length === 1" class="small muted">
+                พบรายการที่เบอร์ตรงกัน 1 รายการ โปรดตรวจข้อมูลและยืนยันเจ้าของก่อนผูก
+              </p>
+              <p v-else-if="phoneMatchCandidates.length > 1" class="small muted">
+                พบหลายรายการที่เบอร์ตรงกัน ระบบจะไม่เลือกแทน โปรดตรวจรหัสและชื่อร้าน
+              </p>
+              <p v-else class="small muted">
+                ยังไม่พบเบอร์ตรงใน Bplus ตรวจชื่อร้านหรือรหัสลูกหนี้เพิ่มเติมได้
+              </p>
+              <button
+                v-for="candidate in phoneMatchCandidates"
+                :key="candidate.id"
+                type="button"
+                class="phone-match-candidate"
+                @click="selectPhoneMatchCandidate(candidate)"
+              >
+                <span>
+                  <strong>{{ candidate.erp_customer_code }}</strong> · {{ candidate.customer_name }}
+                  <small>{{ candidate.source_system }} · {{ candidate.phone }}</small>
+                </span>
+                <span>ตรวจรายการนี้ →</span>
+              </button>
+              <button v-if="!editingLink" type="button" class="btn-link" @click="startEditLink">
+                ค้นหาลูกหนี้เอง
+              </button>
+              <p class="small muted" style="margin: 8px 0 0">
+                ระบบเสนอรายการจากเบอร์เท่านั้น จะยังไม่ผูกสมาชิกจนกว่าแอดมินจะตรวจหลักฐานและกดยืนยัน
+              </p>
+            </div>
+
             <div v-if="customerSnapshot && !editingLink" class="bound-card">
               <div class="bound-code">{{ customerSnapshot.erp_customer_code }}</div>
               <div class="bound-name">{{ customerSnapshot.customer_name }}</div>
@@ -273,7 +308,7 @@
                   :disabled="!selectedErpId || linking || (activeThread.requested_member_phone && ownershipNote.length < 8)"
                   @click="saveLinkCustomer"
                 >
-                  {{ linking ? 'กำลังผูก...' : '🔗 ผูกกับลูกหนี้รายนี้' }}
+                  {{ linking ? 'กำลังยืนยัน...' : activeThread.requested_member_phone ? 'ยืนยันเจ้าของและผูกสมาชิก' : '🔗 ผูกกับลูกหนี้รายนี้' }}
                 </button>
                 <button v-if="editingLink" type="button" class="btn light" @click="editingLink = false">ยกเลิก</button>
               </div>
@@ -603,6 +638,7 @@ const { data: detailData, refetch: refetchMessages } = useQuery({
 const activeThread = computed(() => detailData.value?.thread || null);
 const messages = computed(() => detailData.value?.messages || []);
 const customerSnapshot = computed(() => detailData.value?.customer_snapshot || null);
+const phoneMatchCandidates = computed(() => detailData.value?.phone_match_candidates || []);
 
 watch(activeThread, (t) => {
   if (t) {
@@ -661,6 +697,13 @@ function startEditLink() {
   selectedErpId.value = String(customerSnapshot.value?.erp_customer_id || '');
 }
 
+function selectPhoneMatchCandidate(candidate) {
+  editingLink.value = true;
+  erpSearch.value = candidate.erp_customer_code;
+  selectedErpId.value = String(candidate.id);
+  ownershipNote.value = '';
+}
+
 function applyQuickReply(text) {
   replyText.value = text;
 }
@@ -688,13 +731,13 @@ async function saveLinkCustomer() {
   if (!activeThread.value || !selectedErpId.value) return;
   linking.value = true;
   try {
-    await crmMutate(`/line-chat/threads/${activeThread.value.id}/link-customer`, 'POST', {
+    const result = await crmMutate(`/line-chat/threads/${activeThread.value.id}/link-customer`, 'POST', {
       erp_customer_id: Number(selectedErpId.value),
       ownership_note: ownershipNote.value || null,
     });
     editingLink.value = false;
     ownershipNote.value = '';
-    toast.success('ผูกแชทลูกค้ากับลูกหนี้ Bplus เรียบร้อยแล้ว');
+    toast.success(result?.member_account_id ? 'ยืนยันเจ้าของแล้ว ลูกค้าเช็กแต้มผ่าน LINE ได้' : 'ผูกแชทกับลูกหนี้ Bplus แล้ว');
     await Promise.all([refetchMessages(), refetchThreads()]);
   } catch (err) {
     toast.error('ผูกลูกหนี้ไม่สำเร็จ', err);
@@ -1193,6 +1236,53 @@ function shortDate(ts) {
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 12px;
+}
+
+.phone-match-card {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid #b8d7f5;
+  border-radius: 14px;
+  background: #f0f8ff;
+}
+
+.phone-match-title {
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.phone-match-candidate {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.phone-match-candidate > span:first-child {
+  min-width: 0;
+}
+
+.phone-match-candidate small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.phone-match-candidate > span:last-child {
+  flex-shrink: 0;
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .bound-code {

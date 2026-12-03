@@ -204,7 +204,8 @@ function Invoke-ReadOnlySql {
         [int]$Limit = 0,
         [long]$DocumentKey = 0,
         [long]$AfterDocumentKey = -1,
-        [long]$AfterRowKey = -1
+        [long]$AfterRowKey = -1,
+        [string]$ModifiedSince = "1900-01-01 00:00:00"
     )
     Assert-SafeConnectionString -ConnStr $SqlConnStr
     $sqlPath = Join-Path $QueriesDir $SqlFile
@@ -241,6 +242,15 @@ function Invoke-ReadOnlySql {
     if ($AfterDocumentKey -ge 0 -and $mode -ne "ODBC") {
         $sql = $sql -replace 'DOCINFO\.DI_KEY > \?', 'DOCINFO.DI_KEY > @after_document_key'
     }
+    $hasModifiedSinceFilter = $sql.Contains('DOCINFO.DI_UPD_DATE >= ?')
+    if ($hasModifiedSinceFilter) {
+        if ($ModifiedSince -notmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') {
+            throw "Invalid modified_since parameter."
+        }
+        if ($mode -ne "ODBC") {
+            $sql = $sql -replace 'DOCINFO\.DI_UPD_DATE >= \?', 'DOCINFO.DI_UPD_DATE >= @modified_since'
+        }
+    }
     if ($AfterRowKey -ge 0 -and $mode -ne "ODBC") {
         $sql = $sql -replace 'ARFILE\.AR_KEY > \?', 'ARFILE.AR_KEY > @after_row_key'
         $sql = $sql -replace 'SKUMASTER\.SKU_KEY > \?', 'SKUMASTER.SKU_KEY > @after_row_key'
@@ -250,7 +260,7 @@ function Invoke-ReadOnlySql {
 
     try {
         $cmd = $conn.CreateCommand()
-        $cmd.CommandTimeout = 20
+        $cmd.CommandTimeout = 60
         $cmd.CommandText = $sql
         if ($Limit -gt 0 -and $mode -eq "SqlClient") {
             $p = $cmd.Parameters.Add("@limit", [System.Data.SqlDbType]::Int)
@@ -268,12 +278,24 @@ function Invoke-ReadOnlySql {
             if ($mode -eq "ODBC") {
                 $p = $cmd.Parameters.Add("after_document_key_1", [System.Data.Odbc.OdbcType]::BigInt)
                 $p.Value = $AfterDocumentKey
+                if ($hasModifiedSinceFilter) {
+                    $p = $cmd.Parameters.Add("modified_since_1", [System.Data.Odbc.OdbcType]::DateTime)
+                    $p.Value = [datetime]::ParseExact($ModifiedSince, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+                }
                 $p = $cmd.Parameters.Add("after_document_key_2", [System.Data.Odbc.OdbcType]::BigInt)
                 $p.Value = $AfterDocumentKey
+                if ($hasModifiedSinceFilter) {
+                    $p = $cmd.Parameters.Add("modified_since_2", [System.Data.Odbc.OdbcType]::DateTime)
+                    $p.Value = [datetime]::ParseExact($ModifiedSince, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+                }
             } else {
                 $p = $cmd.Parameters.Add("@after_document_key", [System.Data.SqlDbType]::BigInt)
                 $p.Value = $AfterDocumentKey
             }
+        }
+        if ($hasModifiedSinceFilter -and $mode -eq "SqlClient") {
+            $p = $cmd.Parameters.Add("@modified_since", [System.Data.SqlDbType]::DateTime)
+            $p.Value = [datetime]::ParseExact($ModifiedSince, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         }
         if ($AfterRowKey -ge 0) {
             if ($mode -eq "ODBC") {
@@ -494,7 +516,13 @@ a.btn.primary{background:#0284c7;border-color:#0284c7;color:#fff}
                 $rawAfterKey = $req.QueryString["after_key"]
                 if ($rawAfterKey -and $rawAfterKey -notmatch '^\d+$') { throw "Invalid after_key cursor." }
                 $afterKey = if ($rawAfterKey) { [long]$rawAfterKey } else { 0 }
-                $invoices = Invoke-ReadOnlySql -SqlFile "bplus_invoices.sql" -Limit $limit -AfterDocumentKey $afterKey
+                $rawModifiedSince = $req.QueryString["modified_since"]
+                $modifiedSince = "1900-01-01 00:00:00"
+                if ($rawModifiedSince) {
+                    if ($rawModifiedSince -notmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') { throw "Invalid modified_since parameter." }
+                    $modifiedSince = $rawModifiedSince
+                }
+                $invoices = Invoke-ReadOnlySql -SqlFile "bplus_invoices.sql" -Limit $limit -AfterDocumentKey $afterKey -ModifiedSince $modifiedSince
                 foreach ($inv in $invoices) {
                     if (-not $inv.di_key) { throw "Invoice result is missing its ERP document key; refusing incomplete line sync." }
                     # Large wholesale bills can exceed 200 lines (e.g. 690101/100020001 stalled the invoice cursor).

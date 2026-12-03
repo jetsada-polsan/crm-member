@@ -1,6 +1,6 @@
 <template>
   <div>
-    <PageHeader title="ตั้งค่าผู้ใช้งาน & ระบบ" subtitle="จัดการบัญชีผู้ใช้ สิทธิ์ สายใบจอง และ LINE OA">
+    <PageHeader title="ตั้งค่าผู้ใช้งาน & ระบบ" subtitle="จัดการบัญชีผู้ใช้ สิทธิ์ตามรหัสเซลล์ Bplus สายรถใบจอง และ LINE OA">
       <template #secondary>
         <button v-if="!isExecutive" type="button" class="btn" :disabled="syncingAuto" @click="triggerAutoSync">
           {{ syncingAuto ? 'กำลังซิงก์...' : '⚡ ซิงก์เซลล์จาก Bplus' }}
@@ -31,7 +31,7 @@
           :class="activeTab === 'routes' ? 'primary' : 'light'"
           @click="activeTab = 'routes'"
         >
-          📋 สายใบจอง ({{ (data.available_reservations || []).length }})
+          🚚 สายรถใบจอง ({{ (data.available_reservations || []).length }})
         </button>
         <button
           type="button"
@@ -79,7 +79,7 @@
                 v-model="searchQuery"
                 type="search"
                 class="staff-search-input"
-                placeholder="ค้นหาชื่อ, B16, อีเมล..."
+                placeholder="ค้นหาชื่อ, รหัสเซลล์, สายรถ..."
               />
             </div>
           </div>
@@ -91,7 +91,7 @@
                   <th>ชื่อแสดงในระบบ</th>
                   <th>ชื่อที่ใช้ล็อกอินได้</th>
                   <th>ระดับสิทธิ์</th>
-                  <th>สายใบจอง / รหัสเซลล์</th>
+                  <th>รหัสเซลล์ Bplus (สิทธิ์หลัก) / สายรถ</th>
                   <th>สถานะ</th>
                   <th style="text-align: right">เปลี่ยนชื่อ / รีเซ็ตรหัสผ่าน</th>
                 </tr>
@@ -104,7 +104,7 @@
                   <td style="white-space: normal">
                     <div class="login-hint-Group">
                       <code class="login-code-pill">{{ primaryLoginHint(u) }}</code>
-                      <span class="small muted">{{ u.email }}</span>
+                      <span v-if="secondaryLoginEmail(u)" class="small muted">{{ secondaryLoginEmail(u) }}</span>
                     </div>
                   </td>
                   <td>
@@ -124,18 +124,30 @@
                     </span>
                   </td>
                   <td style="white-space: normal">
-                    <div v-if="(u.reservation_doc_types_list || []).length || u.salesperson_code" class="doc-chip-row">
-                      <span v-for="doc in u.reservation_doc_types_list || []" :key="doc" class="tag orange">
-                        ใบจอง {{ doc }}
+                    <div v-if="u.salesperson_code || (u.reservation_doc_types_list || []).length" class="doc-chip-row">
+                      <span
+                        v-if="u.salesperson_code"
+                        class="tag blue"
+                        title="สิทธิ์หลักจาก Bplus: ใช้คุมรายชื่อลูกค้า (AR_SLMNCODE) และยอดขาย (SLDETAIL)"
+                      >
+                        รหัสเซลล์ {{ u.salesperson_code }}
                       </span>
-                      <span v-if="u.salesperson_code" class="tag blue"> รหัสเซลล์ {{ u.salesperson_code }} </span>
+                      <span
+                        v-for="doc in u.reservation_doc_types_list || []"
+                        :key="doc"
+                        class="tag gray"
+                        title="สายรถ/เล่มใบจองอ้างอิงสำหรับติดตามส่งของ (ไม่ได้ใช้คุมสิทธิ์ลูกค้าหรือยอดขาย)"
+                      >
+                        สายรถ {{ doc }}
+                      </span>
                     </div>
-                    <span v-else class="small muted">ดูได้ทุกสาย</span>
+                    <span v-else class="small muted">ดูได้ทั้งหมด</span>
                   </td>
                   <td>
                     <span class="tag" :class="u.is_active ? 'green' : 'red'">
                       {{ u.is_active ? 'เปิดใช้งาน' : 'ระงับ' }}
                     </span>
+                    <span v-if="u.can_manage_product_images" class="tag blue">จัดการรูปสินค้า</span>
                     <span v-if="u.must_change_password" class="tag orange" title="ยังใช้รหัสชั่วคราวหรือรหัสเดิมที่ไม่ปลอดภัย"
                       >ต้องเปลี่ยนรหัส</span
                     >
@@ -166,7 +178,8 @@
                 <div>
                   <strong style="font-size: 15.5px">{{ u.name }}</strong>
                   <div class="small muted" style="margin-top: 2px">
-                    ล็อกอินด้วย: <code class="login-code-pill">{{ primaryLoginHint(u) }}</code> หรือ {{ u.email }}
+                    ล็อกอินด้วย: <code class="login-code-pill">{{ primaryLoginHint(u) }}</code>
+                    <template v-if="secondaryLoginEmail(u)"> หรือ {{ secondaryLoginEmail(u) }}</template>
                   </div>
                 </div>
                 <span
@@ -186,13 +199,19 @@
               </div>
 
               <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px">
-                <span v-for="doc in u.reservation_doc_types_list || []" :key="doc" class="tag orange">
-                  ใบจอง {{ doc }}
-                </span>
                 <span v-if="u.salesperson_code" class="tag blue"> รหัสเซลล์ {{ u.salesperson_code }} </span>
+                <span
+                  v-for="doc in u.reservation_doc_types_list || []"
+                  :key="doc"
+                  class="tag gray"
+                  title="สายรถ/เล่มใบจองอ้างอิง (ไม่ได้ใช้คุมสิทธิ์ลูกค้าหรือยอดขาย)"
+                >
+                  สายรถ {{ doc }}
+                </span>
                 <span class="tag" :class="u.is_active ? 'green' : 'red'">
                   {{ u.is_active ? 'เปิดใช้งาน' : 'ระงับ' }}
                 </span>
+                <span v-if="u.can_manage_product_images" class="tag blue">จัดการรูปสินค้า</span>
                 <span v-if="u.must_change_password" class="tag orange" title="ยังใช้รหัสชั่วคราวหรือรหัสเดิมที่ไม่ปลอดภัย"
                   >ต้องเปลี่ยนรหัส</span
                 >
@@ -211,8 +230,10 @@
       <div v-if="activeTab === 'routes'" class="card panel-pad mb-md">
         <div class="staff-head">
           <div>
-            <h3 style="margin: 0">สายใบจองใน Bplus ({{ (data.available_reservations || []).length }} สาย)</h3>
-            <small class="muted">กดที่การ์ดเพื่อปรับการผูกสายใบจองกับเซลล์</small>
+            <h3 style="margin: 0">สายรถ / เล่มใบจองใน Bplus ({{ (data.available_reservations || []).length }} สาย)</h3>
+            <small class="muted">
+              เล่มใบจอง Bxx แยกตามสายรถ/คนขับ ใช้สำหรับติดตามงานส่งของ — สิทธิ์ลูกค้าและยอดขายของเซลล์ยึดตามรหัสเซลล์ Bplus (AR_SLMNCODE / SLDETAIL) เป็นหลัก
+            </small>
           </div>
         </div>
 
@@ -362,7 +383,7 @@
     <BaseModal
       :open="modalOpen"
       :title="editingId ? `แก้ไขชื่อ & สิทธิ์ผู้ใช้งาน: ${form.name}` : 'เพิ่มผู้ใช้งานใหม่'"
-      subtitle="เปลี่ยนชื่อที่แสดง อีเมล ระดับสิทธิ์ (แอดมิน / ผู้บริหาร / เซลล์) และการผูกสายใบจอง"
+      subtitle="เปลี่ยนชื่อที่แสดง ระดับสิทธิ์ (แอดมิน / ผู้บริหาร / เซลล์) รหัสเซลล์ Bplus และสายรถอ้างอิง"
       max-width="680px"
       @close="modalOpen = false"
     >
@@ -371,9 +392,21 @@
           <label>ชื่อผู้ใช้งาน (เปลี่ยนชื่อได้) *</label>
           <input v-model="form.name" required placeholder="เช่น เสี่ยสมชาย / เก่ง (B16)" />
         </div>
-        <div class="field">
-          <label>อีเมลล็อกอิน *</label>
-          <input v-model="form.email" type="email" required placeholder="เช่น sia@popstar.local" />
+        <div v-if="showEmailFieldInModal" class="field">
+          <label>อีเมลล็อกอิน {{ form.role === 'sales' ? '(ไม่บังคับ)' : '*' }}</label>
+          <input
+            v-model="form.email"
+            type="email"
+            :required="form.role !== 'sales'"
+            placeholder="เช่น admin@popstar.local"
+          />
+        </div>
+        <div v-else class="field">
+          <label>ชื่อล็อกอิน (อัตโนมัติตามรหัสเซลล์)</label>
+          <div class="login-auto-note">
+            <code class="login-code-pill">{{ form.salesperson_code || 'เลือกรหัสเซลล์ด้านล่าง' }}</code>
+            <span class="small muted">พนักงานขายใช้รหัสเซลล์ Bplus ล็อกอินได้เลย ไม่ต้องจำอีเมล</span>
+          </div>
         </div>
         <div class="field">
           <label>{{ editingId ? 'ตั้งรหัสผ่านใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'รหัสผ่าน (อย่างน้อย 8 ตัวอักษร) *' }}</label>
@@ -388,7 +421,7 @@
         <div class="field">
           <label>ระดับสิทธิ์ (Role) *</label>
           <select v-model="form.role">
-            <option value="sales">🚀 พนักงานขาย / เซลล์ (เห็นเฉพาะใบจอง &amp; ยอดตัวเอง)</option>
+            <option value="sales">🚀 พนักงานขาย / เซลล์ (เห็นลูกค้าและยอดขายตามรหัสเซลล์ Bplus)</option>
             <option value="executive">👔 ผู้บริหาร / เสี่ย / เจ๊ / ผจก. (ดูข้อมูลทุกคน · แก้ไขระบบไม่ได้)</option>
             <option value="manager">📊 ผู้จัดการฝ่ายขาย (เห็นทั้งหมด)</option>
             <option value="admin">👑 แอดมินระบบ (เห็นทั้งหมด + ตั้งค่าระบบ)</option>
@@ -397,9 +430,9 @@
 
         <template v-if="form.role === 'sales'">
           <div class="field span2">
-            <label>รหัสพนักงานขายใน Bplus (Salesperson Code)</label>
+            <label>รหัสพนักงานขายใน Bplus (Salesperson Code — ใช้กำหนดสิทธิ์ลูกค้าและยอดขาย)</label>
             <select v-model="form.salesperson_code">
-              <option value="">-- ผูกตามรหัสใบจองด้านล่าง --</option>
+              <option value="">-- เลือกรหัสพนักงานขายใน Bplus --</option>
               <option
                 v-for="sp in data?.available_salespersons || []"
                 :key="sp.salesperson_code"
@@ -408,10 +441,11 @@
                 รหัส {{ sp.salesperson_code }} — {{ sp.salesperson_name }}
               </option>
             </select>
+            <small class="muted">สิทธิ์ลูกค้าอิงจากทะเบียนลูกหนี้ (AR_SLMNCODE) และยอดขายอิงจากบิลขาย (SLDETAIL) ตรงกับ Bplus 100%</small>
           </div>
 
           <div class="field span2">
-            <label>สายใบจองที่รับผิดชอบ (เลือกได้มากกว่า 1 ใบจอง)</label>
+            <label>สายรถ / เล่มใบจองอ้างอิง (ไม่บังคับ — ไม่ได้ใช้คุมสิทธิ์ลูกค้าหรือยอดขาย)</label>
             <div class="doc-picker-grid">
               <button
                 v-for="r in data?.available_reservations || []"
@@ -436,6 +470,15 @@
             <span>เปิดใช้งานบัญชีนี้ (หากเอาติ๊กออก ผู้ใช้นี้จะล็อกอินไม่ได้ชั่วคราว)</span>
           </label>
         </div>
+
+        <div v-if="isAdmin" class="field span2">
+          <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer">
+            <input v-model="form.can_manage_product_images" type="checkbox" style="width: 20px; height: 20px; min-height: 20px" />
+            <span>มอบหมายให้จัดการอัลบั้มรูปสินค้า (เพิ่มและลบรูปได้)</span>
+          </label>
+          <small class="muted">มีผลเฉพาะหน้าสินค้าและราคา แอดมินจัดการได้เสมอ</small>
+        </div>
+        <div v-else class="field span2 small muted">สิทธิ์จัดการรูปสินค้าให้แอดมินเป็นผู้มอบหมาย</div>
       </form>
 
       <template #footer>
@@ -450,7 +493,7 @@
     <BaseModal
       :open="resetModalOpen"
       :title="`🔑 รีเซ็ตรหัสผ่าน: ${resetTarget?.name || ''}`"
-      :subtitle="`ล็อกอินด้วย: ${primaryLoginHint(resetTarget)} หรือ ${resetTarget?.email || ''}`"
+      :subtitle="resetPasswordSubtitle(resetTarget)"
       max-width="480px"
       @close="resetModalOpen = false"
     >
@@ -504,11 +547,13 @@ import {
   fmt,
   invalidateCrmData,
   isExecutive,
+  me,
   refreshSession,
 } from '../composables/useCrmSession.js';
 
 const route = useRoute();
 const lineSettingsEl = ref(null);
+const isAdmin = computed(() => me.value?.role === 'admin');
 const activeTab = ref(route.query.section === 'line' || route.hash === '#line-settings' ? 'line' : 'users');
 
 watch(
@@ -588,6 +633,7 @@ const form = ref({
   role: 'sales',
   salesperson_code: '',
   reservation_doc_types: [],
+  can_manage_product_images: false,
   is_active: true,
 });
 
@@ -642,11 +688,11 @@ function roleBadgeLabel(role) {
 
 function primaryLoginHint(u) {
   if (!u) return '';
-  if ((u.reservation_doc_types_list || []).length) {
-    return u.reservation_doc_types_list[0];
-  }
   if (u.salesperson_code) {
     return u.salesperson_code;
+  }
+  if ((u.reservation_doc_types_list || []).length) {
+    return u.reservation_doc_types_list[0];
   }
   if (u.email?.startsWith('sia@')) return 'เสี่ย';
   if (u.email?.startsWith('jae@')) return 'เจ๊';
@@ -654,6 +700,48 @@ function primaryLoginHint(u) {
   if (u.email?.startsWith('wh-mgr@')) return 'ผู้จัดการคลัง';
   if (u.email?.startsWith('branch-mgr@')) return 'ผู้จัดการสาขา';
   return u.email || '';
+}
+
+function isInternalPlaceholderEmail(email) {
+  return Boolean(email && String(email).trim().toLowerCase().endsWith('@popstar.local'));
+}
+
+function secondaryLoginEmail(u) {
+  if (!u?.email) return '';
+  const hint = primaryLoginHint(u);
+  if (hint.toLowerCase() === String(u.email).trim().toLowerCase()) return '';
+  if (isInternalPlaceholderEmail(u.email)) return '';
+  return u.email;
+}
+
+function resetPasswordSubtitle(u) {
+  if (!u) return '';
+  const hint = primaryLoginHint(u);
+  const extra = secondaryLoginEmail(u);
+  return extra ? `ล็อกอินด้วย: ${hint} หรือ ${extra}` : `ล็อกอินด้วย: ${hint}`;
+}
+
+const showEmailFieldInModal = computed(
+  () => form.value.role !== 'sales' || (Boolean(form.value.email?.trim()) && !isInternalPlaceholderEmail(form.value.email))
+);
+
+function buildInternalEmail(role, salespersonCode, name) {
+  const existingEmails = new Set((data.value?.staff_users || []).map((u) => String(u.email || '').toLowerCase()));
+  const rawBase =
+    role === 'sales' && salespersonCode
+      ? `sp${String(salespersonCode).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')}`
+      : String(name || 'staff')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || `staff-${Date.now()}`;
+  let candidate = `${rawBase}@popstar.local`;
+  let n = 2;
+  while (existingEmails.has(candidate.toLowerCase())) {
+    candidate = `${rawBase}-${n}@popstar.local`;
+    n++;
+  }
+  return candidate;
 }
 
 async function triggerAutoSync() {
@@ -682,6 +770,7 @@ function openCreateModal() {
     role: 'executive',
     salesperson_code: '',
     reservation_doc_types: [],
+    can_manage_product_images: false,
     is_active: true,
   };
   modalOpen.value = true;
@@ -702,14 +791,14 @@ function openCreateFromRoute(routeRow) {
   }
 
   editingId.value = null;
-  const codeLower = String(routeRow.doc_type || 'sales').toLowerCase();
   form.value = {
     name: `${routeRow.main_sp_name || routeRow.doc_type} (${routeRow.doc_type})`,
-    email: `${codeLower}@popstar.local`,
+    email: '',
     password: generateTemporaryPassword(),
     role: 'sales',
     salesperson_code: routeRow.main_sp_code || '',
     reservation_doc_types: [routeRow.doc_type],
+    can_manage_product_images: false,
     is_active: true,
   };
   modalOpen.value = true;
@@ -724,6 +813,7 @@ function openEditModal(u) {
     role: u.role || 'sales',
     salesperson_code: u.salesperson_code || '',
     reservation_doc_types: [...(u.reservation_doc_types_list || [])],
+    can_manage_product_images: Boolean(u.can_manage_product_images),
     is_active: Boolean(u.is_active),
   };
   modalOpen.value = true;
@@ -772,9 +862,18 @@ function toggleDocType(routeRow) {
 }
 
 async function saveStaff() {
-  if (!form.value.name.trim() || !form.value.email.trim()) {
-    toast.warning('กรุณากรอกชื่อและอีเมลให้ครบ');
+  if (!form.value.name.trim()) {
+    toast.warning('กรุณากรอกชื่อผู้ใช้งาน');
     return;
+  }
+  let resolvedEmail = form.value.email.trim();
+  if (!resolvedEmail) {
+    if (form.value.role === 'sales') {
+      resolvedEmail = buildInternalEmail(form.value.role, form.value.salesperson_code, form.value.name);
+    } else {
+      toast.warning('กรุณากรอกอีเมลให้ครบ');
+      return;
+    }
   }
   if (!editingId.value && (!form.value.password || form.value.password.length < 8)) {
     toast.warning('กรุณาตั้งรหัสผ่านอย่างน้อย 8 ตัวอักษร');
@@ -785,11 +884,12 @@ async function saveStaff() {
   try {
     const payload = {
       name: form.value.name.trim(),
-      email: form.value.email.trim(),
+      email: resolvedEmail,
       role: form.value.role,
       salesperson_code: form.value.role === 'sales' ? form.value.salesperson_code || null : null,
       reservation_doc_types: form.value.role === 'sales' ? form.value.reservation_doc_types : [],
       is_active: form.value.is_active,
+      ...(isAdmin.value ? { can_manage_product_images: form.value.can_manage_product_images } : {}),
       ...(form.value.password ? { password: form.value.password } : {}),
     };
 
@@ -884,6 +984,16 @@ async function saveStaff() {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.login-auto-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  border: 1px dashed var(--border);
+  border-radius: 11px;
+  background: #f8fafc;
 }
 
 .login-code-pill {

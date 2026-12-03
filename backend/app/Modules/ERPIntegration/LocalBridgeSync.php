@@ -85,10 +85,32 @@ final class LocalBridgeSync
      *
      * @return array{http_status: int, body: array<string, mixed>}
      */
-    public function syncPage(string $kind, ?int $limit = null, ?int $afterKey = null, bool $fullReconcile = false, ?int $triggeredBy = null): array
-    {
+    public function syncPage(
+        string $kind,
+        ?int $limit = null,
+        ?int $afterKey = null,
+        bool $fullReconcile = false,
+        ?int $triggeredBy = null,
+        ?string $modifiedSince = null,
+    ): array {
         if (! isset(self::UPSERTERS[$kind])) {
             return ['http_status' => 422, 'body' => ['error' => 'Unsupported sync kind']];
+        }
+
+        $validatedModifiedSince = null;
+        if ($kind === 'invoices' && $modifiedSince !== null && trim($modifiedSince) !== '') {
+            $validatedModifiedSince = trim($modifiedSince);
+            $parsedModifiedSince = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $validatedModifiedSince);
+            if (
+                ! $parsedModifiedSince
+                || $parsedModifiedSince->format('Y-m-d H:i:s') !== $validatedModifiedSince
+                || $parsedModifiedSince < new \DateTimeImmutable('2026-01-01 00:00:00')
+            ) {
+                return [
+                    'http_status' => 422,
+                    'body' => ['ok' => false, 'error' => 'modified_since must be a valid timestamp on or after 2026-01-01 00:00:00'],
+                ];
+            }
         }
 
         $defaultLimit = $kind === 'invoices' ? 100 : 1000;
@@ -105,10 +127,13 @@ final class LocalBridgeSync
                 : null;
             $cursor = (int) ($cursorRow->cursor_value ?? 0);
             $defaultAfterKey = $kind === 'invoices'
-                ? ($fullReconcile ? 0 : max(0, $cursor - 50))
+                ? (($fullReconcile || $validatedModifiedSince !== null) ? 0 : max(0, $cursor - 50))
                 : 0;
             $afterKey = $afterKey === null ? $defaultAfterKey : max(0, $afterKey);
             $query = ['limit' => $limit, 'after_key' => $afterKey];
+            if ($validatedModifiedSince !== null) {
+                $query['modified_since'] = $validatedModifiedSince;
+            }
 
             $res = Http::withHeaders($this->bridgeHeaders())->timeout(60)->get($this->bridgeUrl("/export/{$kind}"), $query);
             $json = $res->json() ?? [];
@@ -137,13 +162,14 @@ final class LocalBridgeSync
 
             if ($kind === 'invoices') {
                 // Keep invoice rows and their cursor atomic. A failed row must not advance the cursor.
-                DB::transaction(function () use ($source, $records, $now, $upserter, $nextCursor, $cursor, &$inserted, &$updated) {
+                // Never advance the main incremental cursor during a modified_since update scan.
+                DB::transaction(function () use ($source, $records, $now, $upserter, $nextCursor, $cursor, $validatedModifiedSince, &$inserted, &$updated) {
                     foreach ($records as $rec) {
                         $wasExisting = $upserter($source, $rec, $now);
                         $wasExisting ? $updated++ : $inserted++;
                     }
 
-                    if ($nextCursor > $cursor) {
+                    if ($validatedModifiedSince === null && $nextCursor > $cursor) {
                         DB::table('erp_sync_cursors')->upsert(
                             [[
                                 'source_system' => $source,
@@ -218,13 +244,19 @@ final class LocalBridgeSync
      * @param  callable(array<string, mixed>, int): void|null  $onPage
      * @return array{ok: bool, pages: int, fetched: int, inserted: int, updated: int, skipped: int, error: ?string}
      */
-    public function syncAll(string $kind, int $maxPages = 50, ?int $limit = null, ?callable $onPage = null, ?int $startAfterKey = null): array
-    {
+    public function syncAll(
+        string $kind,
+        int $maxPages = 50,
+        ?int $limit = null,
+        ?callable $onPage = null,
+        ?int $startAfterKey = null,
+        ?string $modifiedSince = null,
+    ): array {
         $totals = ['ok' => true, 'pages' => 0, 'fetched' => 0, 'inserted' => 0, 'updated' => 0, 'skipped' => 0, 'error' => null];
         $afterKey = $startAfterKey === null ? null : max(0, $startAfterKey);
 
         while ($totals['pages'] < $maxPages) {
-            $body = $this->syncPage($kind, $limit, $afterKey)['body'];
+            $body = $this->syncPage($kind, $limit, $afterKey, false, null, $modifiedSince)['body'];
             $totals['pages']++;
 
             if (($body['ok'] ?? false) !== true) {

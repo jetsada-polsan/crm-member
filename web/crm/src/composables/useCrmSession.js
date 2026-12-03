@@ -57,9 +57,11 @@ export function crmMutate(path, method = 'POST', body = undefined) {
 
 export async function refreshSession() {
   try {
-    await ensureCsrfToken('/api/crm/csrf');
+    // Warm CSRF token in parallel; GET /me does not require it, avoiding a serial roundtrip before boot.
+    const csrfPromise = ensureCsrfToken('/api/crm/csrf').catch(() => '');
     me.value = await crmGet('/me');
     logged.value = true;
+    void csrfPromise;
   } catch {
     me.value = null;
     logged.value = false;
@@ -82,8 +84,8 @@ export async function loginStaff(email, password) {
   await ensureCsrfToken('/api/crm/csrf');
   await crmMutate('/login', 'POST', { email, password });
   clearCsrfCache();
-  await ensureCsrfToken('/api/crm/csrf');
-  me.value = await crmGet('/me');
+  const [, profile] = await Promise.all([ensureCsrfToken('/api/crm/csrf'), crmGet('/me')]);
+  me.value = profile;
   logged.value = true;
   authChecked.value = true;
   await reloadOfflineDrafts();

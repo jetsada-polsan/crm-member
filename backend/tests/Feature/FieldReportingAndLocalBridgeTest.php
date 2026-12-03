@@ -208,6 +208,107 @@ class FieldReportingAndLocalBridgeTest extends TestCase
         $this->assertTrue($status['bridge']['reachable']);
     }
 
+    public function test_modified_since_invoice_sync_refreshes_edited_bills_without_moving_main_cursor(): void
+    {
+        $admin = $this->createUser('admin');
+        $this->actingAs($admin, 'staff');
+
+        DB::table('erp_sync_cursors')->insert([
+            'source_system' => 'BPLUS',
+            'kind' => 'invoices',
+            'cursor_value' => 950,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('erp_sales_invoices')->insert([
+            'source_system' => 'BPLUS',
+            'branch_code' => '001',
+            'doc_type' => 'DS',
+            'dt_properties' => 307,
+            'doc_category' => 'sale',
+            'invoice_no' => 'DS-EDITED-1',
+            'erp_customer_code' => 'AR-OLD',
+            'salesperson_code' => '12',
+            'sold_at' => '2026-12-02 00:00:00',
+            'before_vat_amount' => 3035.00,
+            'vat_amount' => 0.00,
+            'gross_amount' => 3035.00,
+            'net_amount' => 3035.00,
+            'status' => 'posted',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Http::preventStrayRequests();
+        Http::fake([
+            'http://host.docker.internal:18900/export/invoices*' => Http::response([
+                'ok' => true,
+                'source' => 'BPLUS',
+                'next_cursor' => 1200,
+                'has_more' => false,
+                'records' => [[
+                    'di_key' => 1200,
+                    'branch_code' => '001',
+                    'doc_type' => 'DS',
+                    'dt_properties' => 307,
+                    'invoice_no' => 'DS-EDITED-1',
+                    'erp_customer_code' => 'AR-NEW',
+                    'salesperson_code' => '01',
+                    'sold_at' => '2026-12-02 00:00:00',
+                    'before_vat_amount' => 960.19,
+                    'vat_amount' => 67.21,
+                    'gross_amount' => 1027.40,
+                    'status' => 'posted',
+                    'items_complete' => true,
+                    'items' => [[
+                        'line_no' => 1,
+                        'erp_product_code' => 'P-01',
+                        'product_name' => 'Edited Item',
+                        'qty' => 1,
+                        'before_vat_amount' => 960.19,
+                    ]],
+                ]],
+            ], 200),
+        ]);
+
+        // Reject invalid modified_since before contacting bridge
+        $this->postJson('/api/crm/sync-monitor/sync/invoices', [
+            'modified_since' => '2025-12-31 00:00:00',
+        ])->assertStatus(422);
+
+        Http::assertNothingSent();
+
+        $this->postJson('/api/crm/sync-monitor/sync/invoices', [
+            'modified_since' => '2026-11-26 00:00:00',
+        ])->assertOk()->assertJson([
+            'ok' => true,
+            'fetched' => 1,
+            'inserted' => 0,
+            'updated' => 1,
+            'next_cursor' => 1200,
+            'has_more' => false,
+        ]);
+
+        Http::assertSent(function ($request): bool {
+            return str_contains($request->url(), '/export/invoices')
+                && (string) $request['after_key'] === '0'
+                && (string) $request['modified_since'] === '2026-11-26 00:00:00';
+        });
+
+        // Main cursor stayed at 950 (was NOT moved to 1200)
+        $this->assertDatabaseHas('erp_sync_cursors', [
+            'source_system' => 'BPLUS',
+            'kind' => 'invoices',
+            'cursor_value' => 950,
+        ]);
+        $this->assertDatabaseHas('erp_sales_invoices', [
+            'invoice_no' => 'DS-EDITED-1',
+            'erp_customer_code' => 'AR-NEW',
+            'salesperson_code' => '01',
+            'before_vat_amount' => '960.19',
+        ]);
+    }
+
     public function test_customer_sync_hides_deactivated_existing_customers_and_skips_new_inactive_ones(): void
     {
         $this->actingAs($this->createUser('admin'), 'staff');

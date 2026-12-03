@@ -108,69 +108,80 @@ final class CustomerMasterController
         $perPage = max(10, min(100, (int) $request->query('per_page', 25)));
         $page = max(1, (int) $request->query('page', 1));
 
-        // Lazily register any recently synced active ERP customers into crm_customer_masters in fast batches
-        $now = now();
-        while (true) {
-            $missingErpQuery = DB::table('erp_customers as c')
-                ->leftJoin('crm_customer_masters as m', 'm.erp_customer_id', '=', 'c.id')
-                ->whereNull('m.id');
-            CustomerAccess::applyActiveCustomerFilter($missingErpQuery, 'c', false);
+        // Lazily register any recently synced active ERP customers into crm_customer_masters once per ERP sync version
+        SalesRules::cacheRemember('customer_masters_erp_synced', 3600, static function (): bool {
+            $now = now();
+            while (true) {
+                $missingErpQuery = DB::table('erp_customers as c')
+                    ->leftJoin('crm_customer_masters as m', 'm.erp_customer_id', '=', 'c.id')
+                    ->whereNull('m.id');
+                CustomerAccess::applyActiveCustomerFilter($missingErpQuery, 'c', false);
 
-            $missingErp = $missingErpQuery
-                ->orderBy('c.id')
-                ->limit(500)
-                ->select([
-                    'c.id',
-                    'c.source_system',
-                    'c.erp_customer_code',
-                    'c.customer_name',
-                    'c.phone',
-                    'c.province',
-                    'c.salesperson_code',
-                    'c.created_at',
-                ])
-                ->get();
+                $missingErp = $missingErpQuery
+                    ->orderBy('c.id')
+                    ->limit(500)
+                    ->select([
+                        'c.id',
+                        'c.source_system',
+                        'c.erp_customer_code',
+                        'c.customer_name',
+                        'c.phone',
+                        'c.province',
+                        'c.salesperson_code',
+                        'c.created_at',
+                    ])
+                    ->get();
 
-            if ($missingErp->isEmpty()) {
-                break;
+                if ($missingErp->isEmpty()) {
+                    break;
+                }
+
+                $batch = [];
+                foreach ($missingErp as $c) {
+                    $batch[] = [
+                        'internal_customer_code' => sprintf('POP-ERP-%06d', $c->id),
+                        'erp_customer_id' => $c->id,
+                        'erp_source_system' => self::clip($c->source_system, 32),
+                        'erp_customer_code' => self::clip($c->erp_customer_code, 64),
+                        'link_status' => 'linked',
+                        'verified_at' => $c->created_at ?? $now,
+                        'display_name' => self::clip($c->customer_name, 255) ?? 'ลูกค้า ERP',
+                        'phone' => self::clip($c->phone, 160),
+                        'address' => self::clip($c->address ?? null, 500),
+                        'province' => self::clip($c->province, 160),
+                        'assigned_salesperson_code' => self::clip($c->salesperson_code, 80),
+                        'created_source' => 'erp_mirror',
+                        'created_at' => $c->created_at ?? $now,
+                        'updated_at' => $now,
+                    ];
+                }
+
+                DB::table('crm_customer_masters')->insertOrIgnore($batch);
+
+                if ($missingErp->count() < 500) {
+                    break;
+                }
             }
 
-            $batch = [];
-            foreach ($missingErp as $c) {
-                $batch[] = [
-                    'internal_customer_code' => sprintf('POP-ERP-%06d', $c->id),
-                    'erp_customer_id' => $c->id,
-                    'erp_source_system' => self::clip($c->source_system, 32),
-                    'erp_customer_code' => self::clip($c->erp_customer_code, 64),
-                    'link_status' => 'linked',
-                    'verified_at' => $c->created_at ?? $now,
-                    'display_name' => self::clip($c->customer_name, 255) ?? 'ลูกค้า ERP',
-                    'phone' => self::clip($c->phone, 160),
-                    'address' => self::clip($c->address ?? null, 500),
-                    'province' => self::clip($c->province, 160),
-                    'assigned_salesperson_code' => self::clip($c->salesperson_code, 80),
-                    'created_source' => 'erp_mirror',
-                    'created_at' => $c->created_at ?? $now,
-                    'updated_at' => $now,
-                ];
-            }
+            return true;
+        }, allowStale: false);
 
-            DB::table('crm_customer_masters')->insertOrIgnore($batch);
-
-            if ($missingErp->count() < 500) {
-                break;
-            }
-        }
+        $needsMemberFilter = in_array($filter, ['member_verified', 'member_pending'], true);
 
         $q = DB::table('crm_customer_masters as m')
             ->whereNull('m.merged_into_customer_master_id')
             ->leftJoin('erp_customers as ec', 'ec.id', '=', 'm.erp_customer_id')
-            ->leftJoin('crm_leads as l', 'l.id', '=', 'm.crm_lead_id')
-            ->leftJoin('member_erp_links as ml', function ($join): void {
-                $join->on('ml.crm_customer_master_id', '=', 'm.id')
-                    ->orOn('ml.erp_customer_id', '=', 'ec.id');
-            })
-            ->leftJoin('member_accounts as ma', 'ma.id', '=', 'ml.member_account_id');
+            ->leftJoin('crm_leads as l', 'l.id', '=', 'm.crm_lead_id');
+
+        $attachMemberJoins = static function ($query): void {
+            $query->leftJoin('member_erp_links as ml_m', 'ml_m.crm_customer_master_id', '=', 'm.id')
+                ->leftJoin('member_erp_links as ml_e', 'ml_e.erp_customer_id', '=', 'ec.id')
+                ->leftJoin('member_accounts as ma', 'ma.id', '=', DB::raw('COALESCE(ml_m.member_account_id, ml_e.member_account_id)'));
+        };
+
+        if ($needsMemberFilter) {
+            $attachMemberJoins($q);
+        }
 
         CustomerAccess::applyActiveCustomerFilter($q, 'ec', true);
 
@@ -201,14 +212,18 @@ final class CustomerMasterController
         } elseif ($filter === 'lead_only') {
             $q->whereNull('m.erp_customer_id')->whereNotNull('m.crm_lead_id');
         } elseif ($filter === 'member_verified') {
-            $q->where('ml.verification_status', 'verified');
+            $q->whereRaw("COALESCE(ml_m.verification_status, ml_e.verification_status) = 'verified'");
         } elseif ($filter === 'member_pending') {
-            $q->where('ml.verification_status', 'pending');
+            $q->whereRaw("COALESCE(ml_m.verification_status, ml_e.verification_status) = 'pending'");
         }
 
         $total = (clone $q)->count('m.id');
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = min($page, $lastPage);
+
+        if (! $needsMemberFilter) {
+            $attachMemberJoins($q);
+        }
 
         $rows = $q->select(
             'm.id as customer_master_id',
@@ -234,10 +249,10 @@ final class CustomerMasterController
             'l.approval_status',
             'l.is_minimal_draft',
             'l.next_follow_up_date',
-            'ml.id as member_link_id',
-            'ml.verification_status as member_verification_status',
-            'ml.verified_at as member_verified_at',
-            'ml.erp_member_code',
+            DB::raw('COALESCE(ml_m.id, ml_e.id) as member_link_id'),
+            DB::raw('COALESCE(ml_m.verification_status, ml_e.verification_status) as member_verification_status'),
+            DB::raw('COALESCE(ml_m.verified_at, ml_e.verified_at) as member_verified_at'),
+            DB::raw('COALESCE(ml_m.erp_member_code, ml_e.erp_member_code) as erp_member_code'),
             'ma.id as member_account_id',
             'ma.name as member_name',
             'ma.phone as member_phone',
@@ -250,14 +265,8 @@ final class CustomerMasterController
 
         // Aggregate invoices & excluded items ONLY for the <=perPage customers on this page
         $codes = $rows->pluck('erp_customer_code')->filter(fn ($v) => $v !== null && $v !== '')->unique()->values()->all();
-        $invMap = [];
-        $excMap = [];
-        if ($codes !== []) {
-            foreach (SalesRules::customerActualInvoiceSubquery($codes)->get() as $ir) {
-                $invMap[$ir->source_system.'|'.$ir->erp_customer_code] = $ir;
-            }
-            $excMap = SalesRules::customerExcludedTotals($codes);
-        }
+        $invMap = $codes !== [] ? SalesRules::customerActualInvoiceTotals($codes) : [];
+        $excMap = $codes !== [] ? SalesRules::customerExcludedTotals($codes) : [];
 
         $rows = $rows->map(static function ($row) use ($invMap, $excMap) {
             $key = ($row->erp_source_system_join ?? '').'|'.($row->erp_customer_code ?? '');
