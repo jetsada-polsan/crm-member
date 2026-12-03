@@ -2,11 +2,24 @@
   <div class="ra">
     <div class="ra-head">
       <div>
-        <h3>สายส่ง ↔ เซลล์ ออกตลาด</h3>
-        <p>
-          Bplus ไม่ได้ผูกเซลล์กับสายส่ง ระบบจึงดูจากใบจอง {{ data?.lookback_days || 90 }} วันล่าสุดว่าใครเปิดใบจองในสายไหน
-          แล้วเสนอให้ กดยืนยันเพื่อผูกสายให้เซลล์คนนั้นใช้วางแผนออกตลาด
+        <h3>สาย ↔ เซลล์ ออกตลาด</h3>
+        <p v-if="kind === 'reservation'">
+          สายรถใบจอง (Bxx): ระบบดูใบจอง {{ data?.lookback_days || 90 }} วันล่าสุดว่าใครเปิดใบจองในสายไหน แล้วเสนอให้
+          ร้านที่มีใบจองในสายจะเข้าแผนออกตลาดของเซลล์ที่ผูก
         </p>
+        <p v-else>
+          สายการขายในทะเบียนลูกหนี้ Bplus (เช่น 02 สายตระการ): ระบบดูว่าลูกหนี้ในสายเป็นของเซลล์คนไหนมากที่สุดแล้วเสนอให้
+          ทุกร้านในสาย รวมร้านที่ยังไม่มีรหัสเซลล์ จะเข้าแผนออกตลาดของเซลล์ที่ผูก
+        </p>
+        <p class="ra-note">ผูกสายใช้กับแผนออกตลาดและบันทึกเข้าพบเท่านั้น ยอดบิลและยอดขายยังเห็นเฉพาะร้านที่เป็นของตัวเอง</p>
+        <div class="ra-kinds">
+          <button type="button" :class="{ on: kind === 'reservation' }" @click="setKind('reservation')">
+            สายรถใบจอง ({{ (data?.routes || []).length }})
+          </button>
+          <button type="button" :class="{ on: kind === 'sales' }" @click="setKind('sales')">
+            สายการขาย Bplus ({{ (data?.sales_routes || []).length }})
+          </button>
+        </div>
       </div>
       <button v-if="canEdit && pendingSuggestions.length" type="button" class="btn ra-accept-all" :disabled="busy" @click="acceptAll">
         ยืนยันตามที่ระบบเสนอ ({{ pendingSuggestions.length }} สาย)
@@ -30,9 +43,11 @@
     <div v-else class="ra-grid">
       <article v-for="r in shown" :key="r.doc_type" :class="['ra-card', r.status]">
         <header>
-          <span class="ra-route">{{ r.doc_type }}</span>
+          <span class="ra-route">{{ r.kind === 'sales' ? r.route_code : r.doc_type }}</span>
+          <span v-if="r.kind === 'sales'" class="ra-name">{{ r.label }}</span>
           <span :class="['ra-pill', r.status]">{{ statusLabel[r.status] }}</span>
-          <small>{{ fmt(r.customer_count) }} ร้าน · {{ fmt(r.doc_count) }} ใบจอง</small>
+          <small v-if="r.kind === 'sales'">{{ fmt(r.customer_count) }} ร้าน</small>
+          <small v-else>{{ fmt(r.customer_count) }} ร้าน · {{ fmt(r.doc_count) }} ใบจอง</small>
         </header>
 
         <div class="ra-bars">
@@ -68,7 +83,7 @@
               type="button"
               class="btn ra-ok"
               :disabled="busy"
-              @click="save(r.doc_type, [r.suggested_staff.id])"
+              @click="save(r, [r.suggested_staff.id])"
             >
               ✓ ยืนยัน
             </button>
@@ -78,7 +93,7 @@
       </article>
     </div>
 
-    <BaseModal v-if="editing" :title="`ผูกสาย ${editing.doc_type} กับเซลล์`" @close="editing = null">
+    <BaseModal v-if="editing" :title="`ผูก${routeTitle(editing)}กับเซลล์`" @close="editing = null">
       <p class="ra-modal-hint">เลือกได้มากกว่า 1 คน กรณีสายที่วิ่งร่วมกันหรือมีคนแทน</p>
       <input v-model="staffSearch" class="input ra-search" type="search" placeholder="ค้นหาชื่อหรือรหัสเซลล์" />
       <div class="ra-staff-list">
@@ -87,12 +102,14 @@
           <span
             ><b>{{ s.name }}</b> <small v-if="s.salesperson_code">รหัส {{ s.salesperson_code }}</small></span
           >
-          <small v-if="shareFor(s)" class="ra-share">{{ shareFor(s) }} ของใบจองสายนี้</small>
+          <small v-if="shareFor(s)" class="ra-share">
+            {{ shareFor(s) }} {{ editing.kind === 'sales' ? 'ของลูกหนี้สายนี้' : 'ของใบจองสายนี้' }}
+          </small>
         </label>
       </div>
       <template #footer>
         <button type="button" class="btn" @click="editing = null">ยกเลิก</button>
-        <button type="button" class="btn ra-ok" :disabled="busy" @click="save(editing.doc_type, picked, true)">บันทึก</button>
+        <button type="button" class="btn ra-ok" :disabled="busy" @click="save(editing, picked, true)">บันทึก</button>
       </template>
     </BaseModal>
   </div>
@@ -121,7 +138,15 @@ const statusLabel = {
   no_salesperson: 'ไม่มีรหัสเซลล์',
 };
 const filter = ref('');
-const routes = computed(() => data.value?.routes || []);
+const kind = ref('reservation');
+function setKind(k) {
+  kind.value = k;
+  filter.value = '';
+}
+const routes = computed(() => (kind.value === 'sales' ? data.value?.sales_routes : data.value?.routes) || []);
+const routeTitle = (r) => (r.kind === 'sales' ? `สายการขาย ${r.route_code} ${r.label}` : `สายรถ ${r.doc_type}`);
+const assignUrl = (r) =>
+  r.kind === 'sales' ? `/settings/sales-route-assignments/${r.route_code}` : `/settings/route-assignments/${r.doc_type}`;
 const statCards = computed(() =>
   [
     { key: 'suggested', label: 'รอยืนยัน' },
@@ -144,13 +169,13 @@ const fmt = (n) => Number(n || 0).toLocaleString('th-TH');
 const pct = (n) => `${Math.round(Number(n || 0) * 100)}%`;
 
 const busy = ref(false);
-async function save(docType, staffIds, close = false) {
+async function save(route, staffIds, close = false) {
   busy.value = true;
   try {
-    const fresh = await crmMutate(`/settings/route-assignments/${docType}`, 'PUT', { staff_ids: staffIds });
+    const fresh = await crmMutate(assignUrl(route), 'PUT', { staff_ids: staffIds });
     queryClient.setQueryData(['crm-route-assignments'], fresh);
     queryClient.invalidateQueries({ queryKey: ['crm-settings-overview'] });
-    toast.success(`บันทึกสาย ${docType} แล้ว`);
+    toast.success(`บันทึก${routeTitle(route)}แล้ว`);
     if (close) editing.value = null;
   } catch (e) {
     toast.error('บันทึกไม่สำเร็จ', e);
@@ -163,7 +188,7 @@ async function acceptAll() {
   try {
     let fresh = null;
     for (const r of pendingSuggestions.value) {
-      fresh = await crmMutate(`/settings/route-assignments/${r.doc_type}`, 'PUT', { staff_ids: [r.suggested_staff.id] });
+      fresh = await crmMutate(assignUrl(r), 'PUT', { staff_ids: [r.suggested_staff.id] });
     }
     if (fresh) queryClient.setQueryData(['crm-route-assignments'], fresh);
     toast.success('ยืนยันสายตามที่ระบบเสนอแล้ว');
@@ -430,5 +455,38 @@ function shareFor(s) {
   .ra-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+.ra-note {
+  color: #168a65 !important;
+  font-weight: 600;
+}
+.ra-kinds {
+  display: inline-flex;
+  margin-top: 10px;
+  padding: 4px;
+  gap: 4px;
+  background: #eef5fa;
+  border-radius: 12px;
+}
+.ra-kinds button {
+  border: 0;
+  background: none;
+  border-radius: 9px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1d3b52;
+  cursor: pointer;
+}
+.ra-kinds button.on {
+  background: #fff;
+  color: #1585c0;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+.ra-name {
+  font-weight: 700;
+  color: #1d3b52;
+  font-size: 14px;
 }
 </style>

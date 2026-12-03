@@ -84,10 +84,45 @@ class RouteAssignmentTest extends TestCase
         $this->assertFalse($owned->contains($routeShop));
     }
 
-    private function customer(string $code, string $sp): int
+    public function test_bplus_sales_route_suggests_its_owner_and_adds_its_shops_to_field_scope(): void
+    {
+        $admin = $this->staff('admin@example.test', 'admin', null);
+        $rep = $this->staff('rep@example.test', 'sales', '01');
+        foreach (range(1, 9) as $i) {
+            $this->customer("T-{$i}", '01', '02');
+        }
+        $unowned = $this->customer('T-NONE', '0', '02');
+        $other = $this->customer('T-OTHER', '09', '02');
+        $elsewhere = $this->customer('X-1', '09', '05');
+
+        $res = $this->actingAs($admin, 'staff')->getJson('/api/crm/settings/route-assignments')->assertOk();
+        $route = collect($res->json('sales_routes'))->firstWhere('route_code', '02');
+        $this->assertSame('สายตระการ', $route['label']);
+        $this->assertSame(11, $route['customer_count']);
+        $this->assertSame('suggested', $route['status']);
+        $this->assertSame($rep->id, $route['suggested_staff']['id']);
+
+        $this->actingAs($admin, 'staff')->putJson('/api/crm/settings/sales-route-assignments/0', ['staff_ids' => [$rep->id]])->assertStatus(422);
+        $after = $this->actingAs($admin, 'staff')
+            ->putJson('/api/crm/settings/sales-route-assignments/02', ['staff_ids' => [$rep->id]])->assertOk();
+        $this->assertSame('confirmed', collect($after->json('sales_routes'))->firstWhere('route_code', '02')['status']);
+
+        $rep->refresh();
+        $field = $this->actingAs($rep, 'staff')->getJson('/api/crm/field/customers')->assertOk();
+        $byId = collect($field->json('customers'))->keyBy('id');
+        $this->assertTrue($byId->has($unowned));
+        $this->assertTrue($byId->has($other));
+        $this->assertFalse($byId->has($elsewhere));
+        $this->assertSame(['S:02'], $byId[$other]['routes']);
+        $this->assertSame([['key' => 'S:02', 'kind' => 'sales', 'label' => 'สายตระการ']], $field->json('routes'));
+        $this->assertCount(11, $this->actingAs($rep, 'staff')->getJson('/api/crm/field/customers?route=S:02')->json('customers'));
+    }
+
+    private function customer(string $code, string $sp, ?string $routeCode = null): int
     {
         return DB::table('erp_customers')->insertGetId([
             'source_system' => 'BPLUS', 'erp_customer_code' => $code, 'customer_name' => "ร้าน {$code}", 'salesperson_code' => $sp,
+            'route_code' => $routeCode, 'route_name' => $routeCode === '02' ? 'สายตระการ' : ($routeCode ? "สาย {$routeCode}" : null),
             'created_at' => now(), 'updated_at' => now(),
         ]);
     }

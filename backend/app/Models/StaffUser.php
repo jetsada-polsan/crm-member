@@ -15,6 +15,7 @@ final class StaffUser extends Authenticatable
         'role',
         'salesperson_code',
         'reservation_doc_types',
+        'sales_route_codes',
         'is_active',
     ];
 

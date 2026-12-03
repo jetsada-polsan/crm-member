@@ -1544,14 +1544,19 @@ final class FieldController
         ]);
         $user = $this->user();
         $routes = CustomerAccess::confirmedRoutes($user);
+        $salesRoutes = CustomerAccess::confirmedSalesRoutes($user);
         $spCode = CustomerAccess::salespersonCode($user);
 
         $q = DB::table('erp_customers as c');
         CustomerAccess::applyActiveCustomerFilter($q, 'c', false);
         CustomerAccess::applyFieldScope($q, 'c', $user);
 
-        if (! empty($d['route'])) {
-            $q->whereIn('c.id', CustomerAccess::routeCustomerIds([strtoupper(trim($d['route']))]) ?: [0]);
+        // Route filter key: "B17" for a reservation route, "S:02" for a Bplus sales route.
+        $filter = strtoupper(trim((string) ($d['route'] ?? '')));
+        if (str_starts_with($filter, 'S:')) {
+            $q->where('c.route_code', substr($filter, 2));
+        } elseif ($filter !== '') {
+            $q->whereIn('c.id', CustomerAccess::routeCustomerIds([$filter]) ?: [0]);
         }
         $term = trim((string) ($d['q'] ?? ''));
         if ($term !== '') {
@@ -1563,7 +1568,7 @@ final class FieldController
         }
 
         $rows = $q->orderBy('c.customer_name')->limit($term === '' ? 1000 : 200)
-            ->get(['c.id', 'c.erp_customer_code', 'c.customer_name', 'c.province', 'c.salesperson_code']);
+            ->get(['c.id', 'c.erp_customer_code', 'c.customer_name', 'c.province', 'c.salesperson_code', 'c.route_code']);
 
         $ids = $rows->pluck('id')->all();
         $lastVisits = $ids === [] ? collect() : DB::table('crm_customer_visits')
@@ -1577,19 +1582,39 @@ final class FieldController
                 $routeOf[$cid][] = $route;
             }
         }
+        $salesRouteNames = $salesRoutes === [] ? collect() : DB::table('erp_customers')
+            ->whereIn('route_code', $salesRoutes)
+            ->groupBy('route_code')
+            ->selectRaw('route_code, MAX(route_name) as route_name')
+            ->pluck('route_name', 'route_code');
+
+        $routeList = [
+            ...array_map(static fn (string $r): array => ['key' => $r, 'kind' => 'reservation', 'label' => "สายรถ {$r}"], $routes),
+            ...array_map(static fn (string $r): array => [
+                'key' => "S:{$r}", 'kind' => 'sales', 'label' => (string) ($salesRouteNames[$r] ?? "สาย {$r}"),
+            ], $salesRoutes),
+        ];
 
         return response()->json([
-            'routes' => $routes,
+            'routes' => $routeList,
             'is_manager' => CustomerAccess::isManager($user),
-            'customers' => $rows->map(static fn ($c): array => [
-                'id' => (int) $c->id,
-                'erp_customer_code' => $c->erp_customer_code,
-                'customer_name' => $c->customer_name,
-                'province' => $c->province,
-                'is_own' => $spCode !== null && trim((string) $c->salesperson_code) === $spCode,
-                'routes' => $routeOf[(int) $c->id] ?? [],
-                'last_visit_at' => $lastVisits[$c->id] ?? null,
-            ])->values(),
+            'customers' => $rows->map(static function ($c) use ($spCode, $routeOf, $lastVisits, $salesRoutes): array {
+                $keys = $routeOf[(int) $c->id] ?? [];
+                $salesRoute = trim((string) $c->route_code);
+                if (in_array($salesRoute, $salesRoutes, true)) {
+                    $keys[] = "S:{$salesRoute}";
+                }
+
+                return [
+                    'id' => (int) $c->id,
+                    'erp_customer_code' => $c->erp_customer_code,
+                    'customer_name' => $c->customer_name,
+                    'province' => $c->province,
+                    'is_own' => $spCode !== null && trim((string) $c->salesperson_code) === $spCode,
+                    'routes' => $keys,
+                    'last_visit_at' => $lastVisits[$c->id] ?? null,
+                ];
+            })->values(),
         ]);
     }
 

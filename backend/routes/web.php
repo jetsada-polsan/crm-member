@@ -78,6 +78,7 @@ Route::prefix('api/crm')->group(function () {
         Route::patch('/settings/staff/{id}', [CrmController::class, 'updateStaffUser'])->whereNumber('id');
         Route::get('/settings/route-assignments', [RouteAssignmentController::class, 'index']);
         Route::put('/settings/route-assignments/{docType}', [RouteAssignmentController::class, 'assign']);
+        Route::put('/settings/sales-route-assignments/{routeCode}', [RouteAssignmentController::class, 'assignSales']);
 
         Route::get('/leads', [FieldController::class, 'leads']);
         Route::post('/leads', [FieldController::class, 'storeLead'])->middleware('throttle:30,1');

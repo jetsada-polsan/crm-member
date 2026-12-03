@@ -186,12 +186,12 @@
           <button type="button" :class="{ on: stopRoute === 'own' }" @click="stopRoute = 'own'">ร้านของฉัน</button>
           <button
             v-for="r in fieldData?.routes || []"
-            :key="r"
+            :key="r.key"
             type="button"
-            :class="{ on: stopRoute === r }"
-            @click="stopRoute = r"
+            :class="{ on: stopRoute === r.key }"
+            @click="stopRoute = r.key"
           >
-            สาย {{ r }}
+            {{ r.label }}
           </button>
         </div>
         <div v-if="fieldLoading" class="fs-empty">กำลังโหลดร้าน…</div>
@@ -214,7 +214,7 @@
             </span>
             <span class="fs-tags">
               <span v-if="c.is_own" class="fs-tag own">ร้านของฉัน</span>
-              <span v-for="r in c.routes" :key="r" class="fs-tag route">{{ r }}</span>
+              <span v-for="k in c.routes" :key="k" :class="['fs-tag', k.startsWith('S:') ? 'sales' : 'route']">{{ routeLabel(k) }}</span>
             </span>
           </button>
         </div>
@@ -274,6 +274,7 @@ const {
 });
 
 const stopRoute = ref('');
+const routeLabel = (key) => (fieldData.value?.routes || []).find((r) => r.key === key)?.label || key;
 const stopTerm = ref('');
 let stopTimer = null;
 watch(stopSearch, (v) => {
@@ -672,6 +673,10 @@ function multiStopDirectionsUrl(plan) {
 .fs-tag.own {
   background: #e7f6ee;
   color: #168a65;
+}
+.fs-tag.sales {
+  background: #eaf5fb;
+  color: #1585c0;
 }
 .fs-tag.route {
   background: #fff4e0;

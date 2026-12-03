@@ -707,7 +707,26 @@ final class CustomerAccess
     }
 
     /**
-     * Field-work scope: the user's own customers plus every shop on the routes confirmed for them.
+     * Bplus sales routes (erp_customers.route_code) an admin confirmed for this user. Route '0' (ไม่กำหนด) never counts.
+     *
+     * @return list<string>
+     */
+    public static function confirmedSalesRoutes(?object $user = null): array
+    {
+        $u = $user ?? Auth::guard('staff')->user();
+        if (! $u) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            self::parseDocTypes($u->sales_route_codes ?? null),
+            static fn (string $code): bool => $code !== '0'
+        ));
+    }
+
+    /**
+     * Field-work scope: the user's own customers, every shop on their confirmed reservation routes (Bxx),
+     * and every shop whose Bplus sales route is confirmed for them.
      * Used for plans, visits and map pins only; bills and sales figures stay on applyCustomerScope.
      */
     public static function applyFieldScope(Builder $query, string $alias = 'erp_customers', ?object $user = null): Builder
@@ -719,11 +738,12 @@ final class CustomerAccess
 
         $spCode = self::salespersonCode($u);
         $routeIds = self::routeCustomerIds(self::confirmedRoutes($u));
-        if ($spCode === null && $routeIds === []) {
+        $salesRoutes = self::confirmedSalesRoutes($u);
+        if ($spCode === null && $routeIds === [] && $salesRoutes === []) {
             return $query->whereRaw('1 = 0');
         }
 
-        return $query->where(function (Builder $w) use ($alias, $spCode, $routeIds): void {
+        return $query->where(function (Builder $w) use ($alias, $spCode, $routeIds, $salesRoutes): void {
             if ($spCode !== null) {
                 $w->orWhere(function (Builder $own) use ($alias, $spCode): void {
                     self::addErpCustomerOwnershipClauses($own, $alias, $spCode);
@@ -731,6 +751,9 @@ final class CustomerAccess
             }
             foreach (array_chunk($routeIds, 500) as $chunk) {
                 $w->orWhereIn("{$alias}.id", $chunk);
+            }
+            if ($salesRoutes !== []) {
+                $w->orWhereIn("{$alias}.route_code", $salesRoutes);
             }
         });
     }
