@@ -288,7 +288,7 @@
               :aria-label="`ลบแถวที่ ${idx + 1}`"
               @click="form.items.splice(idx, 1)"
             >
-              🗑
+              ✕
             </button>
             <span v-else></span>
           </div>
@@ -1246,5 +1246,221 @@ const hhmm = (d) => (d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digi
   .qt-pick-units {
     justify-content: flex-start;
   }
+}
+
+/* ---------- Polish ---------- */
+.qt-table-card {
+  border-radius: 16px;
+  border: 1px solid #dbe7ef;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(21, 133, 192, 0.06);
+}
+.qt-table th {
+  background: linear-gradient(#f7fbfe, #eef5fa);
+  color: #1d3b52;
+  text-transform: none;
+  letter-spacing: 0.01em;
+  padding: 12px 14px;
+}
+.qt-table td {
+  padding: 14px;
+}
+.qt-table tbody tr {
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.qt-table tbody tr:hover {
+  background: #f3f9fd;
+  box-shadow: inset 3px 0 0 #1585c0;
+}
+.qt-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.qt-no {
+  font-family: ui-monospace, Consolas, monospace;
+  color: #1585c0;
+  letter-spacing: 0.02em;
+}
+.qt-amt {
+  font-variant-numeric: tabular-nums;
+  color: #1d3b52;
+  font-size: 15px;
+}
+.qt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px 4px 9px;
+}
+.qt-badge::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.qt-badge.active {
+  background: #e7f6ee;
+  color: #168a65;
+}
+.qt-badge.expired {
+  background: #f1f5f9;
+  color: #64748b;
+}
+.qt-badge.revoked {
+  background: #fdecec;
+  color: #c0392b;
+}
+.qt-filters .input {
+  border-radius: 12px;
+  min-height: 42px;
+  border-color: #dbe7ef;
+  background: #fff;
+}
+.qt-filters .input:focus,
+.qt-field .input:focus,
+.qt-num .input:focus,
+.qt-note:focus,
+.qt-search .input:focus {
+  border-color: #1585c0;
+  box-shadow: 0 0 0 3px rgba(21, 133, 192, 0.15);
+  outline: none;
+}
+.qt-green {
+  background: linear-gradient(135deg, #1aa36f, #168a65);
+  border-color: #168a65;
+  box-shadow: 0 4px 12px rgba(22, 138, 101, 0.25);
+  border-radius: 12px;
+  font-weight: 700;
+}
+.qt-green:hover:not(:disabled) {
+  background: linear-gradient(135deg, #168a65, #11704f);
+  transform: translateY(-1px);
+}
+
+/* Form */
+.qt-form {
+  display: grid;
+  gap: 4px;
+}
+.qt-grid {
+  padding: 16px;
+  background: #f7fbfe;
+  border: 1px solid #dbe7ef;
+  border-radius: 14px;
+}
+.qt-field label {
+  font-weight: 600;
+  color: #1d3b52;
+}
+.qt-field .input,
+.qt-num .input,
+.qt-note {
+  border-radius: 10px;
+  border-color: #cfdde8;
+  background: #fff;
+}
+.qt-items-head h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #1d3b52;
+}
+.qt-items-head h4::before {
+  content: '';
+  width: 4px;
+  height: 18px;
+  border-radius: 4px;
+  background: #1585c0;
+}
+.qt-items-head .btn {
+  border-radius: 10px;
+  color: #1585c0;
+  border-color: #b9d8ea;
+  background: #fff;
+  font-weight: 600;
+}
+.qt-items-head .btn:hover {
+  background: #eaf5fb;
+}
+.qt-items {
+  border-color: #dbe7ef;
+  border-radius: 14px;
+}
+.qt-items-th {
+  background: #eef5fa;
+  color: #1d3b52;
+}
+.qt-items-row:not(.qt-items-th):hover {
+  background: #fafcfe;
+}
+.qt-product {
+  border-color: #cfdde8;
+}
+.qt-product.empty {
+  border: 1.5px dashed #8cc3e0;
+  background: #f5fafd;
+  color: #1585c0;
+}
+.qt-product.empty:hover {
+  background: #e8f4fb;
+  border-color: #1585c0;
+}
+.qt-line-total {
+  color: #1d3b52;
+  font-variant-numeric: tabular-nums;
+}
+.qt-del {
+  color: #94a3b8;
+}
+.qt-del:hover {
+  color: #c0392b;
+}
+.qt-items-foot {
+  align-items: center;
+  border-bottom: 0;
+  background: linear-gradient(135deg, #1d3b52, #1585c0);
+  color: #fff;
+}
+.qt-items-foot span {
+  font-weight: 500;
+  opacity: 0.9;
+}
+.qt-items-foot b {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.qt-items-foot b::before {
+  content: '฿ ';
+  font-size: 15px;
+  opacity: 0.8;
+}
+.qt-foot-btn {
+  border-radius: 12px;
+}
+
+/* Picker */
+.qt-picker-list {
+  border-color: #dbe7ef;
+  border-radius: 14px;
+}
+.qt-pick:hover {
+  background: #f7fbfe;
+}
+.qt-unit {
+  border-color: #b9d8ea;
+  color: #1585c0;
+  font-weight: 600;
+}
+.qt-unit:hover {
+  background: #1585c0;
+  border-color: #1585c0;
+}
+.qt-drop {
+  border-color: #dbe7ef;
+  border-radius: 12px;
+}
+.qt-paper {
+  border-radius: 16px;
+  background: #e9eff4;
+  box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 </style>
