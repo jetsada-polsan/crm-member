@@ -110,6 +110,7 @@ Route::prefix('api/crm')->group(function () {
         Route::get('/plans', [FieldController::class, 'plans']);
         Route::post('/plans', [FieldController::class, 'storePlan']);
         Route::post('/plans/{planId}/stops', [FieldController::class, 'addStop'])->whereNumber('planId');
+        Route::get('/field/customers', [FieldController::class, 'fieldCustomers']);
         Route::post('/plans/{planId}/auto-stops', [FieldController::class, 'autoPopulateStops'])->whereNumber('planId');
         Route::patch('/plans/{planId}/stops/{stopId}', [FieldController::class, 'updateStopStatus'])->whereNumber(['planId', 'stopId']);
         Route::delete('/plans/{planId}/stops/{stopId}', [FieldController::class, 'deleteStop'])->whereNumber(['planId', 'stopId']);

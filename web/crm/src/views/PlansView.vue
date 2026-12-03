@@ -179,20 +179,48 @@
 
     <!-- Modal: Manually Add Single Stop -->
     <BaseModal :open="Boolean(addStopPlan)" title="＋ เพิ่มร้านเข้าแผนออกตลาด" @close="addStopPlan = null">
-      <div class="form">
-        <div class="field span2">
-          <label>ค้นหาร้านค้าในสายของคุณ</label>
-          <input v-model="stopSearch" type="search" placeholder="พิมพ์ชื่อร้าน หรือ รหัสลูกหนี้..." />
+      <div class="fs">
+        <input v-model="stopSearch" class="input fs-search" type="search" placeholder="ค้นหาชื่อร้าน หรือ รหัสลูกหนี้..." />
+        <div class="fs-tabs">
+          <button type="button" :class="{ on: stopRoute === '' }" @click="stopRoute = ''">ทั้งหมด</button>
+          <button type="button" :class="{ on: stopRoute === 'own' }" @click="stopRoute = 'own'">ร้านของฉัน</button>
+          <button
+            v-for="r in fieldData?.routes || []"
+            :key="r"
+            type="button"
+            :class="{ on: stopRoute === r }"
+            @click="stopRoute = r"
+          >
+            สาย {{ r }}
+          </button>
         </div>
-        <div class="field span2">
-          <label>เลือกร้านค้า</label>
-          <select v-model="selectedCustomerId">
-            <option value="">-- เลือกร้านค้า --</option>
-            <option v-for="c in filteredCustomers.slice(0, 80)" :key="c.id" :value="c.id">
-              [{{ c.erp_customer_code }}] {{ c.customer_name }} {{ c.province ? `(${c.province})` : '' }}
-            </option>
-          </select>
+        <div v-if="fieldLoading" class="fs-empty">กำลังโหลดร้าน…</div>
+        <div v-else-if="!filteredCustomers.length" class="fs-empty">ไม่พบร้าน</div>
+        <div v-else class="fs-list">
+          <button
+            v-for="c in filteredCustomers.slice(0, 120)"
+            :key="c.id"
+            type="button"
+            :class="['fs-item', { on: selectedCustomerId === c.id }]"
+            @click="selectedCustomerId = c.id"
+          >
+            <span class="fs-code">{{ c.erp_customer_code }}</span>
+            <span class="fs-name">
+              <b>{{ c.customer_name }}</b>
+              <small>
+                {{ c.province || '' }}
+                · {{ c.last_visit_at ? `เยี่ยมล่าสุด ${new Date(c.last_visit_at).toLocaleDateString('th-TH')}` : 'ยังไม่เคยเยี่ยม' }}
+              </small>
+            </span>
+            <span class="fs-tags">
+              <span v-if="c.is_own" class="fs-tag own">ร้านของฉัน</span>
+              <span v-for="r in c.routes" :key="r" class="fs-tag route">{{ r }}</span>
+            </span>
+          </button>
         </div>
+        <p v-if="fieldData && !fieldData.is_manager && !fieldData.routes.length" class="fs-hint">
+          ยังไม่มีสายที่ผูกกับคุณ ให้แอดมินยืนยันสายในหน้าตั้งค่า เพื่อให้ร้านทั้งสายขึ้นมาที่นี่
+        </p>
       </div>
       <template #footer="{ requestClose }">
         <button type="button" class="btn" @click="requestClose">ยกเลิก</button>
@@ -205,7 +233,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import BaseModal from '../../../shared/components/BaseModal.vue';
 import NiceDateInput from '../../../shared/components/NiceDateInput.vue';
@@ -245,17 +273,28 @@ const {
   queryFn: ({ signal }) => crmGet('/plans', { signal }),
 });
 
-const { data: customers } = useQuery({
-  queryKey: ['crm', 'plan-customers'],
-  queryFn: ({ signal }) => crmGet('/customers', { signal }),
+const stopRoute = ref('');
+const stopTerm = ref('');
+let stopTimer = null;
+watch(stopSearch, (v) => {
+  clearTimeout(stopTimer);
+  stopTimer = setTimeout(() => (stopTerm.value = v.trim()), 300);
+});
+const { data: fieldData, isLoading: fieldLoading } = useQuery({
+  queryKey: computed(() => ['crm', 'field-customers', stopTerm.value, stopRoute.value === 'own' ? '' : stopRoute.value]),
+  queryFn: ({ signal }) => {
+    const params = new URLSearchParams();
+    if (stopTerm.value) params.set('q', stopTerm.value);
+    if (stopRoute.value && stopRoute.value !== 'own') params.set('route', stopRoute.value);
+    return crmGet(`/field/customers?${params}`, { signal });
+  },
+  enabled: computed(() => Boolean(addStopPlan.value)),
+  placeholderData: (prev) => prev,
 });
 
-const filteredCustomers = computed(() => {
-  const q = stopSearch.value.trim().toLowerCase();
-  const list = customers.value || [];
-  if (!q) return list;
-  return list.filter((c) => `${c.erp_customer_code} ${c.customer_name} ${c.province || ''}`.toLowerCase().includes(q));
-});
+const filteredCustomers = computed(() =>
+  (fieldData.value?.customers || []).filter((c) => stopRoute.value !== 'own' || c.is_own)
+);
 
 function openCreateModal() {
   planForm.value = {
@@ -307,6 +346,7 @@ async function runAutoPopulate() {
 function openAddStopModal(plan) {
   addStopPlan.value = plan;
   stopSearch.value = '';
+  stopRoute.value = '';
   selectedCustomerId.value = '';
 }
 
@@ -541,5 +581,110 @@ function multiStopDirectionsUrl(plan) {
   .stop-btn-icon {
     flex: 0 0 44px;
   }
+}
+.fs {
+  display: grid;
+  gap: 10px;
+}
+.fs-search {
+  width: 100%;
+  min-height: 44px;
+}
+.fs-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fs-tabs button {
+  border: 1px solid #dbe7ef;
+  background: #fff;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  color: #1d3b52;
+}
+.fs-tabs button.on {
+  background: #1585c0;
+  border-color: #1585c0;
+  color: #fff;
+  font-weight: 600;
+}
+.fs-list {
+  display: grid;
+  max-height: 50vh;
+  overflow-y: auto;
+  border: 1px solid #dbe7ef;
+  border-radius: 12px;
+}
+.fs-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid #eef3f7;
+  background: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fs-item:hover {
+  background: #f7fbfe;
+}
+.fs-item.on {
+  background: #e8f4fb;
+  box-shadow: inset 3px 0 0 #1585c0;
+}
+.fs-code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1585c0;
+  background: #eaf5fb;
+  border-radius: 6px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.fs-name {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.fs-name small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fs-tags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.fs-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.fs-tag.own {
+  background: #e7f6ee;
+  color: #168a65;
+}
+.fs-tag.route {
+  background: #fff4e0;
+  color: #b45309;
+}
+.fs-empty {
+  padding: 30px;
+  text-align: center;
+  color: var(--muted);
+}
+.fs-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: #b45309;
 }
 </style>

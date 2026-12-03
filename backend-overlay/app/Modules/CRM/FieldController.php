@@ -38,7 +38,10 @@ final class FieldController
 
     private function customerAllowed(int $id): bool
     {
-        return CustomerAccess::query('c', $this->user())->where('c.id', $id)->exists();
+        $q = DB::table('erp_customers as c')->where('c.id', $id);
+        CustomerAccess::applyActiveCustomerFilter($q, 'c', false);
+
+        return CustomerAccess::applyFieldScope($q, 'c', $this->user())->exists();
     }
 
     private function leadAllowed(int $id): bool
@@ -1529,6 +1532,67 @@ final class FieldController
         return response()->json(['id' => $id, 'added_stops' => $addedStops], 201);
     }
 
+    /**
+     * Shops a rep may put in a field plan: their own customers plus every shop on their confirmed routes.
+     * Returns names, routes and last visit only, never sales figures.
+     */
+    public function fieldCustomers(Request $r): JsonResponse
+    {
+        $d = $r->validate([
+            'q' => ['nullable', 'string', 'max:80'],
+            'route' => ['nullable', 'string', 'max:10'],
+        ]);
+        $user = $this->user();
+        $routes = CustomerAccess::confirmedRoutes($user);
+        $spCode = CustomerAccess::salespersonCode($user);
+
+        $q = DB::table('erp_customers as c');
+        CustomerAccess::applyActiveCustomerFilter($q, 'c', false);
+        CustomerAccess::applyFieldScope($q, 'c', $user);
+
+        if (! empty($d['route'])) {
+            $q->whereIn('c.id', CustomerAccess::routeCustomerIds([strtoupper(trim($d['route']))]) ?: [0]);
+        }
+        $term = trim((string) ($d['q'] ?? ''));
+        if ($term !== '') {
+            $like = '%'.mb_strtolower($term).'%';
+            $q->where(function ($w) use ($like): void {
+                $w->whereRaw('LOWER(c.customer_name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(c.erp_customer_code) LIKE ?', [$like]);
+            });
+        }
+
+        $rows = $q->orderBy('c.customer_name')->limit(200)
+            ->get(['c.id', 'c.erp_customer_code', 'c.customer_name', 'c.province', 'c.salesperson_code']);
+
+        $ids = $rows->pluck('id')->all();
+        $lastVisits = $ids === [] ? collect() : DB::table('crm_customer_visits')
+            ->whereIn('erp_customer_id', $ids)
+            ->groupBy('erp_customer_id')
+            ->selectRaw('erp_customer_id, MAX(visited_at) as last_visit')
+            ->pluck('last_visit', 'erp_customer_id');
+        $routeOf = [];
+        foreach ($routes as $route) {
+            foreach (CustomerAccess::routeCustomerIds([$route]) as $cid) {
+                $routeOf[$cid][] = $route;
+            }
+        }
+
+        return response()->json([
+            'routes' => $routes,
+            'is_manager' => CustomerAccess::isManager($user),
+            'customers' => $rows->map(static fn ($c): array => [
+                'id' => (int) $c->id,
+                'erp_customer_code' => $c->erp_customer_code,
+                'customer_name' => $c->customer_name,
+                'province' => $c->province,
+                'is_own' => $spCode !== null && trim((string) $c->salesperson_code) === $spCode,
+                'routes' => $routeOf[(int) $c->id] ?? [],
+                'last_visit_at' => $lastVisits[$c->id] ?? null,
+            ])->values(),
+        ]);
+    }
+
     public function autoPopulateStops(Request $r, int $planId): JsonResponse
     {
         $p = DB::table('crm_visit_plans')->where('id', $planId)->first();
@@ -1584,7 +1648,7 @@ final class FieldController
         CustomerAccess::applyActiveCustomerFilter($q, 'c', false);
 
         if (! CustomerAccess::isManager($staff)) {
-            CustomerAccess::applyCustomerScope($q, 'c', $staff);
+            CustomerAccess::applyFieldScope($q, 'c', $staff);
         }
 
         if ($existingErpIds !== []) {

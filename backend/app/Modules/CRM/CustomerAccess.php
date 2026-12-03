@@ -658,6 +658,83 @@ final class CustomerAccess
         return $ids;
     }
 
+    /** Days of reservations that put a shop on a route. */
+    public const ROUTE_LOOKBACK_DAYS = 90;
+
+    /**
+     * Routes an admin confirmed for this user (staff_users.reservation_doc_types), without auto-discovered ones.
+     *
+     * @return list<string>
+     */
+    public static function confirmedRoutes(?object $user = null): array
+    {
+        $u = $user ?? Auth::guard('staff')->user();
+
+        return $u ? self::parseDocTypes($u->reservation_doc_types ?? null) : [];
+    }
+
+    /**
+     * erp_customers ids that had a non-cancelled reservation on any of the given routes in the last 90 days.
+     *
+     * @param  list<string>  $routes
+     * @return list<int>
+     */
+    public static function routeCustomerIds(array $routes): array
+    {
+        if ($routes === []) {
+            return [];
+        }
+        sort($routes);
+
+        $compute = static fn (): array => DB::table('erp_sales_invoices as r')
+            ->join('erp_customers as c', static function ($j): void {
+                $j->on('c.source_system', '=', 'r.source_system')->on('c.erp_customer_code', '=', 'r.erp_customer_code');
+            })
+            ->where('r.dt_properties', 207)
+            ->where('r.status', '!=', 'cancelled')
+            ->where('r.sold_at', '>=', now()->subDays(self::ROUTE_LOOKBACK_DAYS))
+            ->whereIn(DB::raw('UPPER(r.doc_type)'), $routes)
+            ->distinct()
+            ->pluck('c.id')
+            ->map(static fn ($id): int => (int) $id)
+            ->all();
+
+        if (app()->runningUnitTests()) {
+            return $compute();
+        }
+
+        return SalesRules::cacheRemember('route_customer_ids:'.implode(',', $routes), 900, $compute, allowStale: true);
+    }
+
+    /**
+     * Field-work scope: the user's own customers plus every shop on the routes confirmed for them.
+     * Used for plans, visits and map pins only; bills and sales figures stay on applyCustomerScope.
+     */
+    public static function applyFieldScope(Builder $query, string $alias = 'erp_customers', ?object $user = null): Builder
+    {
+        $u = $user ?? Auth::guard('staff')->user();
+        if (self::isManager($u)) {
+            return $query;
+        }
+
+        $spCode = self::salespersonCode($u);
+        $routeIds = self::routeCustomerIds(self::confirmedRoutes($u));
+        if ($spCode === null && $routeIds === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(function (Builder $w) use ($alias, $spCode, $routeIds): void {
+            if ($spCode !== null) {
+                $w->orWhere(function (Builder $own) use ($alias, $spCode): void {
+                    self::addErpCustomerOwnershipClauses($own, $alias, $spCode);
+                });
+            }
+            foreach (array_chunk($routeIds, 500) as $chunk) {
+                $w->orWhereIn("{$alias}.id", $chunk);
+            }
+        });
+    }
+
     private static function addErpCustomerOwnershipClauses(
         Builder $w,
         string $alias,
