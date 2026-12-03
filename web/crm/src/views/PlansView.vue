@@ -198,7 +198,7 @@
         <div v-else-if="!filteredCustomers.length" class="fs-empty">ไม่พบร้าน</div>
         <div v-else class="fs-list">
           <button
-            v-for="c in filteredCustomers.slice(0, 120)"
+            v-for="c in filteredCustomers.slice(0, 300)"
             :key="c.id"
             type="button"
             :class="['fs-item', { on: selectedCustomerId === c.id }]"

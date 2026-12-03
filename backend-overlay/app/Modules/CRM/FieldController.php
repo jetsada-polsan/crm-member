@@ -1562,7 +1562,7 @@ final class FieldController
             });
         }
 
-        $rows = $q->orderBy('c.customer_name')->limit(200)
+        $rows = $q->orderBy('c.customer_name')->limit($term === '' ? 1000 : 200)
             ->get(['c.id', 'c.erp_customer_code', 'c.customer_name', 'c.province', 'c.salesperson_code']);
 
         $ids = $rows->pluck('id')->all();
