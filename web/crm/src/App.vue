@@ -190,11 +190,11 @@
 
       <!-- Bottom tab bar for phones & tablets (<=1024px) -->
       <nav class="mobile-nav" aria-label="เมนูหลักบนมือถือ">
-        <RouterLink to="/dashboard" class="mobile-nav-item" active-class="active">
+        <RouterLink to="/dashboard" :class="['mobile-nav-item', { active: mobileSection === 'today' }]">
           <span class="mni" aria-hidden="true">🏠</span>
           <span>วันนี้</span>
         </RouterLink>
-        <RouterLink to="/customers" class="mobile-nav-item" active-class="active">
+        <RouterLink to="/customers" :class="['mobile-nav-item', { active: mobileSection === 'customers' }]">
           <span class="mni" aria-hidden="true">🏪</span>
           <span>ลูกค้า</span>
         </RouterLink>
@@ -207,7 +207,7 @@
           <span class="mni" aria-hidden="true">＋</span>
           <span>บันทึก</span>
         </button>
-        <RouterLink to="/visits" class="mobile-nav-item" active-class="active">
+        <RouterLink to="/visits" :class="['mobile-nav-item', { active: mobileSection === 'field' }]">
           <span class="mni" aria-hidden="true">📍</span>
           <span>ออกตลาด</span>
         </RouterLink>
@@ -372,13 +372,21 @@ const activeNavMeta = computed(() => findNavMetaByRouteName(visibleNavGroups.val
 
 const pageTitle = computed(() => activeNavMeta.value?.item?.label || route.meta?.label || 'POPSTAR Connect');
 
-const PRIMARY_BOTTOM_TAB_PATHS = new Set(['/dashboard', '/customers', '/visits']);
 
-const isMoreSectionActive = computed(() => {
-  if (route.path === '/more') return true;
-  if (PRIMARY_BOTTOM_TAB_PATHS.has(route.path)) return false;
-  return Boolean(activeNavMeta.value?.group?.showInMore);
+/** Which bottom tab owns the current page, so sub-pages keep their parent tab lit. */
+const MOBILE_TAB_SECTIONS = {
+  customers: ['/customers', '/customer-360', '/map', '/quick-add', '/pipeline', '/erp-customers'],
+  field: ['/visits', '/plans', '/quotations', '/followups', '/products'],
+};
+const mobileSection = computed(() => {
+  const p = route.path;
+  if (p === '/dashboard' || p === '/') return 'today';
+  for (const [section, prefixes] of Object.entries(MOBILE_TAB_SECTIONS)) {
+    if (prefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))) return section;
+  }
+  return 'more';
 });
+const isMoreSectionActive = computed(() => mobileSection.value === 'more');
 
 const showMobileBack = computed(() => {
   return (

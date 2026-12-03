@@ -2609,9 +2609,7 @@ body {
     display: none;
   }
   .pagehead p {
-    font-size: 13.5px;
-    margin-top: 0;
-    line-height: 1.5;
+    display: none;
   }
   .pagehead-actions {
     flex-direction: column;

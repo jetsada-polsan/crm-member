@@ -1,6 +1,6 @@
 <template>
   <div>
-    <PageHeader title="ข้อมูลลูกค้าแบบละเอียด" subtitle="ดูข้อมูลร้าน ยอดซื้อใน ERP ประวัติเข้าพบ และสถานะสมาชิกได้ในหน้าเดียว">
+    <PageHeader :class="{ 'c360-has-pick': selectedMasterId }" title="ข้อมูลลูกค้าแบบละเอียด" subtitle="ดูข้อมูลร้าน ยอดซื้อใน ERP ประวัติเข้าพบ และสถานะสมาชิกได้ในหน้าเดียว">
       <template #secondary>
         <RouterLink to="/customers" class="btn">← กลับรายการลูกค้า</RouterLink>
         <button v-if="selectedMasterId" type="button" class="btn light" @click="refetchDetail">⟳ รีเฟรช</button>
@@ -26,7 +26,7 @@
     </PageHeader>
 
     <!-- Searchable Customer Master Picker -->
-    <div class="card panel-pad" style="margin-bottom: 16px">
+    <div :class="['card panel-pad c360-picker', { 'c360-has-pick': selectedMasterId }]" style="margin-bottom: 16px">
       <div class="head-filter" style="margin-bottom: 0">
         <input
           v-model="pickerSearch"
@@ -601,6 +601,12 @@ async function viewVisitPhotos(visitId) {
 </script>
 
 <style scoped>
+@media (max-width: 760px) {
+  .c360-picker.c360-has-pick,
+  .c360-has-pick :deep(.pagehead-secondary) {
+    display: none;
+  }
+}
 @media (max-width: 900px) {
   .customer-domains {
     grid-template-columns: 1fr;
