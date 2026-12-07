@@ -254,6 +254,7 @@ function Invoke-ReadOnlySql {
     if ($AfterRowKey -ge 0 -and $mode -ne "ODBC") {
         $sql = $sql -replace 'ARFILE\.AR_KEY > \?', 'ARFILE.AR_KEY > @after_row_key'
         $sql = $sql -replace 'SKUMASTER\.SKU_KEY > \?', 'SKUMASTER.SKU_KEY > @after_row_key'
+        $sql = $sql -replace 'SALESMAN\.SLMN_KEY > COALESCE\(NULLIF\(\?, 0\), -1\)', 'SALESMAN.SLMN_KEY > COALESCE(NULLIF(@after_row_key, 0), -1)'
         $sql = $sql -replace 'SALESMAN\.SLMN_KEY > \?', 'SALESMAN.SLMN_KEY > @after_row_key'
         $sql = $sql -replace 'MEMBER\.MB_KEY > \?', 'MEMBER.MB_KEY > @after_row_key'
     }

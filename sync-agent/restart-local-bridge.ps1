@@ -24,7 +24,7 @@ for ($attempt = 1; $attempt -le 15; $attempt++) {
         $health = Invoke-RestMethod -Uri 'http://127.0.0.1:18900/health' -TimeoutSec 2
         if ($health.ok -and $health.sql_configured -and -not $bridge.HasExited) {
             Write-Host "Bridge restarted successfully (PID $($bridge.Id)); SQL settings are present."
-            Write-Host 'Ready for the invoice sync. Return to Codex and say: opened.'
+            Write-Host 'Ready for ERP sync via Local Bridge (http://127.0.0.1:18900).'
             exit 0
         }
     } catch {
