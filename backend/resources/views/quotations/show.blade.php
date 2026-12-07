@@ -70,15 +70,16 @@ table.items{width:100%;border-collapse:collapse;margin-top:4mm;border:1px solid 
 .sign .who{font-weight:700}
 .sign .date{display:flex;justify-content:space-between;margin-top:6px;color:#4b5563}
 .foot{margin-top:4mm;text-align:center;font-size:10px;color:#6b7280}
-@media (max-width:820px){body{background:#fff}.page{width:auto;min-height:0;margin:0;padding:14px;box-shadow:none}.top{flex-direction:column}.doc{width:100%}.parties,.bottom{grid-template-columns:1fr}.parties > div + div{border-left:0;border-top:1px solid #111827}.words{border-right:0;border-bottom:1px solid #111827}.wrap{overflow-x:auto}.items tbody tr.filler{display:none}}
+@media screen and (max-width:820px){body{background:#fff}.page{width:auto;min-height:0;margin:0;padding:14px;box-shadow:none}.top{flex-direction:column}.doc{width:100%;min-width:0}.parties,.bottom{grid-template-columns:1fr}.parties > div + div{border-left:0;border-top:1px solid #111827}.words{border-right:0;border-bottom:1px solid #111827}.wrap{overflow-x:auto}.items th{width:auto !important}.hide-sm{display:none}.items tbody tr.filler{display:none}}
 @media print{body{background:#fff}.bar{display:none}.page{width:auto;min-height:277mm;margin:0;padding:0;box-shadow:none}@page{size:A4 portrait;margin:10mm}.items th,.words .text,.sums tr.grand td{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 @if ($embed ?? false)
 .bar{display:none}body{background:#e5e7eb;padding:10px 0}.page{margin:0 auto}
+@media screen and (max-width:820px){body{background:#fff;padding:0}}
 @endif
 @if ($receipt)
 .page{width:80mm;min-height:0;padding:4mm;font-size:12px}.top{flex-direction:column;align-items:center;text-align:center}.company{flex-direction:column;align-items:center}
-.doc{width:100%}.parties,.bottom{grid-template-columns:1fr}.parties > div + div{border-left:0;border-top:1px solid #111827}.words{border-right:0;border-bottom:1px solid #111827}
-.hide-sm,.sign,.terms,.foot{display:none}
+.doc{width:100%;min-width:0}.parties,.bottom{grid-template-columns:1fr}.parties > div + div{border-left:0;border-top:1px solid #111827}.words{border-right:0;border-bottom:1px solid #111827}
+.items th{width:auto !important}.hide-sm,.sign,.terms,.foot{display:none}
 @media print{.page{width:auto;padding:0}@page{size:80mm auto;margin:3mm}}
 @endif
 </style>

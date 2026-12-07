@@ -1,329 +1,515 @@
 <template>
-  <div class="qt">
-    <!-- ================= List ================= -->
+  <div class="qt-page">
+    <!-- ================= List View ================= -->
     <template v-if="!route.query.id">
-      <PageHeader title="ใบเสนอราคา" subtitle="เสนอราคาสินค้าให้ลูกค้า พิมพ์ได้ และส่งให้ลูกค้าทาง LINE">
-        <template v-if="!isExecutive" #primary>
-          <button type="button" class="btn qt-green" @click="openCreate()">+ สร้างใบเสนอราคา</button>
+      <DocumentHeading title="ใบเสนอราคา" english-title="Quotations">
+        <template v-if="!isExecutive" #actions>
+          <button type="button" class="btn qt-green qt-create-btn" @click="openCreate()">＋ สร้างใบเสนอราคา</button>
         </template>
-      </PageHeader>
+      </DocumentHeading>
 
-      <div class="qt-filters">
-        <select id="qt-status" v-model="statusFilter" class="input qt-status" aria-label="สถานะ">
-          <option value="">ทุกสถานะ</option>
-          <option value="active">ใช้งาน</option>
-          <option value="expired">หมดอายุ</option>
-          <option value="revoked">ยกเลิก</option>
-        </select>
-        <input
-          id="qt-q"
-          v-model="listFilter"
-          class="input qt-q"
-          type="search"
-          placeholder="เลขที่ / ลูกค้า"
-          autocomplete="off"
-        />
+      <!-- Status Segmented Tabs & Search Bar -->
+      <div class="qt-toolbar">
+        <div class="segmented-tabs qt-seg" role="tablist" aria-label="กรองตามสถานะใบเสนอราคา">
+          <button
+            v-for="tab in statusTabs"
+            :key="tab.value"
+            type="button"
+            role="tab"
+            :aria-selected="statusFilter === tab.value"
+            :class="['btn', { primary: statusFilter === tab.value }]"
+            @click="statusFilter = tab.value"
+          >
+            {{ tab.label }} <span class="qt-tab-cnt">{{ tab.count }}</span>
+          </button>
+        </div>
+
+        <div class="app-search-pill qt-search-pill">
+          <span class="app-search-ico" aria-hidden="true">🔍</span>
+          <input
+            id="qt-q"
+            v-model="listFilter"
+            type="search"
+            class="qt-search-input"
+            aria-label="ค้นหาใบเสนอราคา"
+            placeholder="ค้นหาเลขที่ QT, ชื่อลูกค้า หรือเบอร์โทร"
+            autocomplete="off"
+          />
+          <button
+            v-if="listFilter"
+            type="button"
+            class="qt-search-clear"
+            aria-label="ล้างคำค้นหา"
+            @click="clearListSearch"
+          >
+            <span>✕</span>
+          </button>
+        </div>
       </div>
 
-      <section class="card qt-table-card">
-        <SkeletonBlock v-if="listLoading" variant="table" :rows="5" />
-        <div v-else-if="!filteredQuotes.length" class="qt-empty">
-          {{ allQuotes.length ? 'ไม่พบใบเสนอราคาที่ค้นหา' : 'ยังไม่มีใบเสนอราคา' }}
+      <!-- Loading / Empty -->
+      <div v-if="listLoading && !allQuotes.length" class="card panel-pad">
+        <SkeletonBlock variant="table" :rows="5" />
+      </div>
+
+      <div v-else-if="!filteredQuotes.length" class="card qt-empty-card">
+        <div class="placeholder">
+          {{ allQuotes.length || appliedListSearch ? 'ไม่พบใบเสนอราคาที่ค้นหา' : 'ยังไม่มีใบเสนอราคา' }}
         </div>
-        <table v-else class="qt-table">
-          <thead>
-            <tr>
-              <th>เลขที่</th>
-              <th>วันที่</th>
-              <th>ลูกค้า</th>
-              <th>ยืนราคาถึง</th>
-              <th class="r">รายการ</th>
-              <th class="r">ยอดรวม</th>
-              <th>สถานะ</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="q in filteredQuotes" :key="q.id" @click="openQuote(q.id)">
-              <td class="qt-no" data-label="เลขที่">{{ q.quote_no }}</td>
-              <td class="nowrap" data-label="วันที่">
-                {{ thaiDate(q.created_at) }} <span class="qt-dim">{{ hhmm(q.created_at) }}</span>
-              </td>
-              <td class="qt-cust" data-label="ลูกค้า">{{ q.customer_name }}</td>
-              <td :class="['nowrap', { 'qt-late': q.status === 'expired' }]" data-label="ยืนราคาถึง">
-                {{ thaiDate(q.valid_until) }}
-              </td>
-              <td class="r" data-label="รายการ">{{ q.items_count ?? '-' }}</td>
-              <td class="r qt-amt" data-label="ยอดรวม">{{ money(q.total) }}</td>
-              <td data-label="สถานะ">
-                <span :class="['qt-badge', q.status]">{{ statusLabel(q.status) }}</span>
-              </td>
-              <td class="r qt-open-cell">
-                <button type="button" class="btn qt-sm" @click.stop="openQuote(q.id)">ดู / พิมพ์</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+        <button
+          v-if="listFilter || statusFilter"
+          type="button"
+          class="btn light qt-reset-btn"
+          @click="resetListFilters"
+        >
+          แสดงทั้งหมด
+        </button>
+      </div>
+
+      <template v-else>
+        <!-- Mobile Native Cards (<= 800px) -->
+        <div class="mob-only qt-mob-list">
+          <article
+            v-for="q in filteredQuotes"
+            :key="`mob-${q.id}`"
+            class="card qt-mob-card"
+            tabindex="0"
+            @click="openQuote(q.id)"
+            @keydown.enter.prevent="openQuote(q.id)"
+          >
+            <div class="qt-mob-row1">
+              <strong class="qt-mob-cust">{{ q.customer_name }}</strong>
+              <span class="qt-mob-total">฿{{ money(q.total) }}</span>
+            </div>
+
+            <div class="qt-mob-row2">
+              <span class="qt-code">{{ q.quote_no }}</span>
+              <span class="qt-mob-date">{{ thaiDate(q.created_at) }} {{ hhmm(q.created_at) }}</span>
+              <span :class="['qt-badge', q.status]">{{ statusLabel(q.status) }}</span>
+            </div>
+
+            <div class="qt-mob-row3">
+              <span class="qt-mob-meta">
+                {{ q.items_count ?? 0 }} รายการ ·
+                {{ q.view_count ? `เปิดดู ${q.view_count} ครั้ง` : 'ยังไม่เปิดดู' }}
+              </span>
+              <div v-if="q.status === 'active'" class="qt-mob-quick-icons" @click.stop>
+                <button
+                  type="button"
+                  class="qt-mini-action line"
+                  :aria-label="`ส่งใบเสนอราคา ${q.quote_no} ทาง LINE`"
+                  @click="shareLine(q)"
+                >
+                  LINE
+                </button>
+                <button
+                  type="button"
+                  class="qt-mini-action"
+                  :aria-label="`คัดลอกลิงก์ ${q.quote_no}`"
+                  @click="copyLink(q)"
+                >
+                  ลิงก์
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Desktop Crisp Table (> 800px) -->
+        <section class="card desktop-only qt-table-card">
+          <div class="table-wrap">
+            <table class="table qt-table">
+              <thead>
+                <tr>
+                  <th>เลขที่</th>
+                  <th>วันที่</th>
+                  <th>ลูกค้า</th>
+                  <th>ยืนราคาถึง</th>
+                  <th class="r">รายการ</th>
+                  <th class="r">ยอดรวม</th>
+                  <th>ผู้เสนอราคา</th>
+                  <th>สถานะ</th>
+                  <th class="r">เปิดดู</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="q in filteredQuotes" :key="q.id" @click="openQuote(q.id)">
+                  <td class="qt-no">{{ q.quote_no }}</td>
+                  <td class="nowrap">
+                    {{ thaiDate(q.created_at) }} <span class="qt-dim">{{ hhmm(q.created_at) }}</span>
+                  </td>
+                  <td class="qt-cust-cell">
+                    <strong>{{ q.customer_name }}</strong>
+                    <small v-if="q.customer_phone" class="qt-dim qt-sub-phone">{{ q.customer_phone }}</small>
+                  </td>
+                  <td :class="['nowrap', { 'qt-late': q.status === 'expired' }]">
+                    {{ thaiDate(q.valid_until) }}
+                  </td>
+                  <td class="r">{{ q.items_count ?? '-' }}</td>
+                  <td class="r qt-amt">฿{{ money(q.total) }}</td>
+                  <td class="qt-dim">{{ q.staff_name || '-' }}</td>
+                  <td>
+                    <span :class="['qt-badge', q.status]">{{ statusLabel(q.status) }}</span>
+                  </td>
+                  <td class="r qt-dim">{{ q.view_count ? `${q.view_count} ครั้ง` : '—' }}</td>
+                  <td class="r" @click.stop>
+                    <button type="button" class="btn light qt-sm" @click="openQuote(q.id)">ดู / พิมพ์</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </template>
     </template>
 
-    <!-- ================= Document ================= -->
+    <!-- ================= Detail / Preview View ================= -->
     <template v-else>
-      <div class="qt-actions">
-        <button type="button" class="btn" @click="router.push({ name: 'quotations' })">← กลับ</button>
-        <template v-if="current">
-          <button type="button" class="btn primary" @click="printDoc">🖨 พิมพ์ใบเสนอราคา (A4)</button>
-          <template v-if="current.status === 'active'">
-            <button type="button" class="btn qt-line" @click="shareLine">ส่งทาง LINE</button>
+      <div class="qt-detail">
+        <!-- Desktop Top Action Bar -->
+        <div class="desktop-only qt-desktop-actions">
+          <button type="button" class="btn" @click="goBackToList">← กลับรายการ</button>
+          <template v-if="current">
+            <button type="button" class="btn primary" @click="printDoc">🖨 พิมพ์ใบเสนอราคา (A4)</button>
+            <template v-if="current.status === 'active'">
+              <button type="button" class="btn qt-line" @click="shareLine(current)">ส่งทาง LINE</button>
+              <button
+                v-if="current.can_send_line && !isExecutive"
+                type="button"
+                class="btn"
+                :disabled="sending"
+                @click="sendLine"
+              >
+                {{ sending ? 'กำลังส่ง…' : '💬 ส่งเข้าแชทร้าน' }}
+              </button>
+              <button type="button" class="btn" @click="copyLink(current)">คัดลอกลิงก์</button>
+              <a class="btn" :href="`${current.share_url}?size=80`" target="_blank" rel="noopener">ใบเล็ก 80mm</a>
+            </template>
+            <button v-if="!isExecutive" type="button" class="btn" @click="openCreate(current)">ทำซ้ำใบนี้</button>
             <button
-              v-if="current.can_send_line && !isExecutive"
+              v-if="current.status === 'active' && !isExecutive"
               type="button"
-              class="btn"
-              :disabled="sending"
-              @click="sendLine"
+              class="btn danger qt-push"
+              @click="revoke"
             >
-              {{ sending ? 'กำลังส่ง…' : 'ส่งเข้าแชทร้าน' }}
+              ยกเลิกใบนี้
             </button>
-            <button type="button" class="btn" @click="copyLink">คัดลอกลิงก์</button>
-            <a class="btn" :href="current.share_url + '?size=80'" target="_blank" rel="noopener">ใบเล็ก 80mm</a>
+            <span v-else-if="current.status !== 'active'" :class="['qt-badge', current.status, 'qt-push']">
+              {{ statusLabel(current.status) }}
+            </span>
           </template>
-          <button v-if="!isExecutive" type="button" class="btn" @click="openCreate(current)">ทำซ้ำ</button>
+        </div>
+
+        <SkeletonBlock v-if="!current" variant="card" />
+
+        <template v-else>
+          <!-- Hero Summary Card -->
+          <section class="card qt-hero">
+            <div class="qt-hero-top">
+              <div class="qt-hero-badges">
+                <button type="button" class="btn light mob-only qt-mob-back-pill" @click="goBackToList">
+                  ← รายการ
+                </button>
+                <span class="qt-code qt-code-lg">{{ current.quote_no }}</span>
+                <span :class="['qt-badge', current.status]">{{ statusLabel(current.status) }}</span>
+              </div>
+              <div class="qt-hero-total-wrap">
+                <small class="muted">ยอดสุทธิ</small>
+                <strong class="qt-hero-total">฿{{ money(current.total) }}</strong>
+              </div>
+            </div>
+
+            <div class="qt-hero-customer">
+              <h2>{{ current.customer_name }}</h2>
+              <div class="qt-hero-sub">
+                <span v-if="current.erp_customer_code" class="qt-code">{{ current.erp_customer_code }}</span>
+                <span v-if="current.customer_address" class="muted">{{ current.customer_address }}</span>
+              </div>
+            </div>
+
+            <div class="qt-hero-contacts">
+              <a
+                v-if="current.customer_phone"
+                :href="`tel:${cleanPhone(current.customer_phone)}`"
+                class="btn light qt-tel-btn"
+              >
+                📞 โทร {{ current.customer_phone }}
+              </a>
+              <button
+                v-if="current.status === 'active' && current.can_send_line && !isExecutive"
+                type="button"
+                class="btn qt-line-oa-btn"
+                :disabled="sending"
+                @click="sendLine"
+              >
+                {{ sending ? 'กำลังส่ง…' : '💬 ส่งเข้าแชทร้าน (LINE OA)' }}
+              </button>
+            </div>
+
+            <p class="qt-seen">
+              {{ current.view_count ? `ลูกค้าเปิดดูแล้ว ${current.view_count} ครั้ง` : 'ลูกค้ายังไม่เปิดดูลิงก์' }}
+              · ยืนราคาถึง {{ thaiDateLong(current.valid_until) }}
+              <template v-if="current.staff_name"> · โดย {{ current.staff_name }}</template>
+            </p>
+
+            <!-- Compact VAT Breakdown -->
+            <div class="qt-hero-vat">
+              <div>
+                <span>รวมสินค้า</span>
+                <b>฿{{ money(current.subtotal) }}</b>
+              </div>
+              <div v-if="Number(current.discount) > 0">
+                <span>ส่วนลด</span>
+                <b class="qt-late">−฿{{ money(current.discount) }}</b>
+              </div>
+              <div>
+                <span>ก่อน VAT</span>
+                <b>฿{{ money(current.before_vat) }}</b>
+              </div>
+              <div>
+                <span>VAT {{ current.vat_rate ?? 7 }}%</span>
+                <b>฿{{ money(current.vat) }}</b>
+              </div>
+            </div>
+          </section>
+
+          <!-- Segmented Preview Mode Switcher -->
+          <div class="segmented-tabs qt-seg" role="tablist" aria-label="รูปแบบการแสดงผลใบเสนอราคา">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="previewMode === 'items'"
+              :class="['btn', { primary: previewMode === 'items' }]"
+              @click="previewMode = 'items'"
+            >
+              รายการสินค้า (มือถือ)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="previewMode === 'a4'"
+              :class="['btn', { primary: previewMode === 'a4' }]"
+              @click="previewMode = 'a4'"
+            >
+              เอกสาร A4
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="previewMode === 'receipt80'"
+              :class="['btn', { primary: previewMode === 'receipt80' }]"
+              @click="previewMode = 'receipt80'"
+            >
+              ใบเล็ก 80mm
+            </button>
+          </div>
+
+          <!-- Mode 1: Mobile-Friendly Native Item Cards -->
+          <div v-if="previewMode === 'items'" class="qt-detail-items-wrap">
+            <article v-for="item in current.items || []" :key="item.id || item.line_no" class="card qt-detail-item">
+              <div class="qt-detail-item-top">
+                <span class="qt-line-no">#{{ item.line_no }}</span>
+                <div class="qt-detail-item-title">
+                  <strong>{{ item.product_name }}</strong>
+                  <span v-if="item.erp_product_code" class="qt-code">{{ item.erp_product_code }}</span>
+                </div>
+                <strong class="qt-detail-item-amt">฿{{ money(item.amount) }}</strong>
+              </div>
+              <div class="qt-detail-item-meta">
+                <span>{{ fmtQty(item.qty) }} {{ item.unit || 'ชิ้น' }} × ฿{{ money(item.unit_price) }}</span>
+                <span v-if="Number(item.line_discount) > 0" class="qt-late">
+                  ส่วนลด −฿{{ money(item.line_discount) }}
+                </span>
+              </div>
+            </article>
+
+            <div class="card qt-detail-summary">
+              <div v-if="current.total_text" class="qt-baht-text">({{ current.total_text }})</div>
+              <div v-if="current.note" class="qt-note-box">
+                <small class="muted">หมายเหตุ / เงื่อนไข</small>
+                <p>{{ current.note }}</p>
+              </div>
+              <div class="qt-summary-rows">
+                <div>
+                  <span>รวมเงิน</span>
+                  <b>฿{{ money(current.subtotal) }}</b>
+                </div>
+                <div v-if="Number(current.discount) > 0" class="qt-late">
+                  <span>ส่วนลดท้ายบิล</span>
+                  <b>−฿{{ money(current.discount) }}</b>
+                </div>
+                <div>
+                  <span>มูลค่าก่อนภาษี</span>
+                  <span>฿{{ money(current.before_vat) }}</span>
+                </div>
+                <div>
+                  <span>ภาษีมูลค่าเพิ่ม {{ current.vat_rate ?? 7 }}%</span>
+                  <span>฿{{ money(current.vat) }}</span>
+                </div>
+                <div class="grand">
+                  <span>จำนวนเงินรวมทั้งสิ้น</span>
+                  <strong>฿{{ money(current.total) }}</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode 2: A4 Embedded Document -->
+          <div v-else-if="previewMode === 'a4'" class="qt-frame-shell">
+            <iframe
+              ref="docFrame"
+              :key="`a4-${current.id}`"
+              class="qt-paper"
+              :src="embedUrlOf(current)"
+              :style="{ height: frameHeight }"
+              :title="`ใบเสนอราคา ${current.quote_no}`"
+              @load="onDocFrameLoad"
+            ></iframe>
+          </div>
+
+          <!-- Mode 3: 80mm Thermal Receipt Preview -->
+          <div v-else class="qt-frame-shell qt-receipt-shell">
+            <iframe
+              ref="receiptFrame"
+              :key="`80-${current.id}`"
+              class="qt-paper qt-paper-80"
+              :src="embedUrlOf(current, '80')"
+              :style="{ height: receiptHeight }"
+              :title="`ใบเสนอราคา 80mm ${current.quote_no}`"
+              @load="onReceiptFrameLoad"
+            ></iframe>
+          </div>
+
+          <!-- Sticky Mobile Bottom Action Bar -->
+          <div class="mob-only qt-sticky-bar" role="region" aria-label="คำสั่งด่วนใบเสนอราคา">
+            <template v-if="current.status === 'active'">
+              <button
+                v-if="current.can_send_line && !isExecutive"
+                type="button"
+                class="btn qt-line-oa-btn qt-sticky-btn"
+                :disabled="sending"
+                @click="sendLine"
+              >
+                {{ sending ? 'กำลังส่ง…' : '💬 แชทร้าน' }}
+              </button>
+              <button type="button" class="btn qt-line qt-sticky-btn" @click="shareLine(current)">ส่งทาง LINE</button>
+            </template>
+            <button
+              v-else-if="!isExecutive"
+              type="button"
+              class="btn primary qt-sticky-btn"
+              @click="openCreate(current)"
+            >
+              📋 ทำซ้ำใบนี้
+            </button>
+            <button type="button" class="btn qt-sticky-btn" @click="printDoc">🖨 พิมพ์ / PDF</button>
+            <button type="button" class="btn qt-sticky-more" aria-label="คำสั่งเพิ่มเติม" @click="moreSheetOpen = true">
+              ⋯
+            </button>
+          </div>
+        </template>
+      </div>
+
+      <!-- More Actions MobileBottomSheet -->
+      <MobileBottomSheet
+        :open="moreSheetOpen"
+        :title="current ? `จัดการ ${current.quote_no}` : 'คำสั่งเพิ่มเติม'"
+        @close="moreSheetOpen = false"
+      >
+        <div v-if="current" class="qt-more-sheet-list">
+          <button
+            v-if="current.status === 'active' && current.can_send_line && !isExecutive"
+            type="button"
+            class="btn qt-line-oa-btn qt-sheet-action"
+            :disabled="sending"
+            @click="
+              moreSheetOpen = false;
+              sendLine();
+            "
+          >
+            {{ sending ? 'กำลังส่ง…' : '💬 ส่งเข้าแชทร้าน (LINE OA)' }}
+          </button>
+
+          <button
+            v-if="current.status === 'active'"
+            type="button"
+            class="btn light qt-sheet-action"
+            @click="
+              moreSheetOpen = false;
+              copyLink(current);
+            "
+          >
+            🔗 คัดลอกลิงก์ใบเสนอราคา
+          </button>
+
+          <button
+            v-if="!isExecutive"
+            type="button"
+            class="btn light qt-sheet-action"
+            @click="
+              moreSheetOpen = false;
+              openCreate(current);
+            "
+          >
+            📋 ทำซ้ำใบนี้
+          </button>
+
+          <a
+            v-if="current.status === 'active'"
+            class="btn qt-sheet-action"
+            :href="`${current.share_url}?size=80`"
+            target="_blank"
+            rel="noopener"
+            @click="moreSheetOpen = false"
+          >
+            🧾 เปิดหน้า 80mm
+          </a>
+          <button
+            v-else
+            type="button"
+            class="btn qt-sheet-action"
+            @click="
+              moreSheetOpen = false;
+              previewMode = 'receipt80';
+            "
+          >
+            🧾 ดูตัวอย่าง 80mm
+          </button>
+
           <button
             v-if="current.status === 'active' && !isExecutive"
             type="button"
-            class="btn qt-cancel"
-            @click="revoke"
+            class="btn danger qt-sheet-action"
+            @click="
+              moreSheetOpen = false;
+              revoke();
+            "
           >
-            ยกเลิก
+            ✕ ยกเลิกใบเสนอราคา
           </button>
-          <span v-else-if="current.status !== 'active'" :class="['qt-badge', current.status, 'qt-push']">{{
-            statusLabel(current.status)
-          }}</span>
-        </template>
-      </div>
-
-      <SkeletonBlock v-if="!current" variant="card" />
-      <template v-else>
-        <p class="qt-seen">
-          {{ current.view_count ? `ลูกค้าเปิดดูลิงก์แล้ว ${current.view_count} ครั้ง` : 'ลูกค้ายังไม่เปิดดูลิงก์' }}
-          · ยืนราคาถึง {{ thaiDateLong(current.valid_until) }}
-        </p>
-        <!-- The same A4 page the customer and the printer get, so what staff see is what is sent. -->
-        <iframe
-          ref="docFrame"
-          :key="current.id"
-          class="qt-paper"
-          :src="current.share_url + '?embed=1'"
-          :style="{ height: frameHeight }"
-          :title="`ใบเสนอราคา ${current.quote_no}`"
-          @load="fitFrame"
-        ></iframe>
-      </template>
+        </div>
+      </MobileBottomSheet>
     </template>
 
-    <!-- ================= Create ================= -->
-    <BaseModal :open="createOpen" title="สร้างใบเสนอราคา" max-width="900px" :dirty="isDirty" @close="createOpen = false">
-      <!-- Product picker (replaces the form while choosing a product for one row) -->
-      <div v-if="pickerRow !== null" class="qt-picker">
-        <button type="button" class="qt-back" @click="closePicker">← กลับไปที่ใบเสนอราคา</button>
-        <div class="qt-search">
-          <span aria-hidden="true">🔍</span>
-          <input
-            id="qt-picker-q"
-            ref="pickerInput"
-            v-model="productSearch"
-            class="input"
-            type="text"
-            placeholder="พิมพ์รหัส ชื่อสินค้า หรือบาร์โค้ด"
-            autocomplete="off"
-            enterkeyhint="search"
-            @input="searchProducts"
-          />
-        </div>
-        <div v-if="productLoading" class="qt-empty">กำลังค้นหา…</div>
-        <div v-else-if="productSearch.trim() && !productResults.length" class="qt-empty">ไม่พบสินค้า ลองพิมพ์คำอื่น</div>
-        <div v-else-if="!productSearch.trim()" class="qt-empty">พิมพ์อย่างน้อย 1 ตัวอักษรเพื่อค้นหาสินค้า</div>
-        <div v-else class="qt-picker-list">
-          <div v-for="p in productResults" :key="p.erp_product_code" class="qt-pick">
-            <div class="qt-pick-info">
-              <span class="qt-code">{{ codeOf(p) }}</span>
-              <b>{{ p.product_name }}</b>
-            </div>
-            <div class="qt-pick-units">
-              <button
-                v-for="u in unitsOf(p)"
-                :key="u.unit + u.price"
-                type="button"
-                class="qt-unit"
-                @click="pickProduct(p, u)"
-              >
-                {{ u.unit }} <b>{{ money(u.price) }}</b>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Quotation form -->
-      <div v-show="pickerRow === null" class="qt-form">
-        <div class="qt-grid">
-          <div class="qt-field qt-span-7 qt-combo">
-            <label for="qt-cust">ลูกค้า (เลือกจากทะเบียน)</label>
-            <div v-if="form.erp_customer_id" class="qt-chosen">
-              <span
-                ><span class="qt-code">{{ pickedCode }}</span> {{ form.customer_name }}</span
-              >
-              <button type="button" aria-label="ไม่ใช้ลูกค้านี้" @click="clearCustomer">✕</button>
-            </div>
-            <template v-else>
-              <input
-                id="qt-cust"
-                v-model="customerSearch"
-                class="input"
-                type="text"
-                placeholder="-- ไม่ระบุ / พิมพ์ชื่อหรือรหัสเพื่อค้นหา --"
-                autocomplete="off"
-                @input="searchCustomers"
-              />
-              <div v-if="customerSearch.trim()" class="qt-drop">
-                <div v-if="customerLoading" class="qt-drop-hint">กำลังค้นหา…</div>
-                <button v-for="c in customerResults" :key="c.id" type="button" @click="pickCustomer(c)">
-                  <span class="qt-code">{{ c.erp_customer_code }}</span> {{ c.customer_name }}
-                  <small v-if="c.phone || c.province">{{ [c.phone, c.province].filter(Boolean).join(' · ') }}</small>
-                </button>
-                <div v-if="!customerLoading && !customerResults.length" class="qt-drop-hint">
-                  ไม่พบในทะเบียน ใส่ชื่อในช่องด้านล่างแทนได้
-                </div>
-              </div>
-            </template>
-          </div>
-          <div class="qt-field qt-span-5">
-            <label for="qt-valid">ยืนราคาถึง</label>
-            <input
-              id="qt-valid"
-              v-model="form.valid_until"
-              class="input"
-              type="date"
-              :min="dateAfter(1)"
-              :max="dateAfter(90)"
-            />
-          </div>
-          <div class="qt-field qt-span-6">
-            <label for="qt-name">หรือชื่อลูกค้า (กรณียังไม่ลงทะเบียน)</label>
-            <input
-              id="qt-name"
-              v-model="form.walk_in_name"
-              class="input"
-              type="text"
-              maxlength="255"
-              placeholder="เช่น ร้านต้มยำ ก.ไก่"
-              :disabled="Boolean(form.erp_customer_id)"
-            />
-          </div>
-          <div class="qt-field qt-span-6">
-            <label for="qt-phone">เบอร์โทรลูกค้า (ถ้ามี)</label>
-            <input
-              id="qt-phone"
-              v-model="form.customer_phone"
-              class="input"
-              type="tel"
-              inputmode="tel"
-              maxlength="40"
-            />
-          </div>
-        </div>
-
-        <div class="qt-items-head">
-          <h4>รายการสินค้า</h4>
-          <button type="button" class="btn qt-sm" @click="addRow">+ เพิ่มรายการ</button>
-        </div>
-        <div class="qt-items">
-          <div class="qt-items-row qt-items-th" aria-hidden="true">
-            <span>สินค้า</span><span class="r">จำนวน</span><span class="r">ราคา/หน่วย</span><span class="r">รวม</span
-            ><span></span>
-          </div>
-          <div v-for="(row, idx) in form.items" :key="row.key" class="qt-items-row">
-            <button type="button" :class="['qt-product', { empty: !row.product_name }]" @click="openPicker(idx)">
-              <template v-if="!row.product_name">🔍 ค้นหาและเลือกสินค้า</template>
-              <template v-else>
-                <span class="qt-code">{{ row.erp_product_code || '-' }}</span>
-                <span class="qt-product-copy"
-                  ><b>{{ row.product_name }}</b
-                  ><small>{{ row.unit }}</small></span
-                >
-                <span class="qt-change">เปลี่ยน</span>
-              </template>
-            </button>
-            <label class="qt-num">
-              <span>จำนวน</span>
-              <input
-                :id="`qt-qty-${row.key}`"
-                v-model.number="row.qty"
-                class="input"
-                type="number"
-                min="0.001"
-                step="any"
-                inputmode="decimal"
-                @focus="$event.target.select()"
-              />
-            </label>
-            <label class="qt-num">
-              <span>ราคา/หน่วย</span>
-              <input
-                :id="`qt-price-${row.key}`"
-                v-model.number="row.unit_price"
-                class="input"
-                type="number"
-                min="0"
-                step="0.01"
-                inputmode="decimal"
-                @focus="$event.target.select()"
-              />
-            </label>
-            <div class="qt-line-total"><span>รวม</span>{{ money(lineAmount(row)) }}</div>
-            <button
-              v-if="form.items.length > 1"
-              type="button"
-              class="qt-del"
-              :aria-label="`ลบแถวที่ ${idx + 1}`"
-              @click="form.items.splice(idx, 1)"
-            >
-              ✕
-            </button>
-            <span v-else></span>
-          </div>
-          <div class="qt-items-foot">
-            <span>รวมทั้งสิ้น</span><b>{{ money(grandTotal) }}</b>
-          </div>
-        </div>
-
-        <input
-          id="qt-note"
-          v-model="form.note"
-          class="input qt-note"
-          type="text"
-          maxlength="1000"
-          placeholder="หมายเหตุ / เงื่อนไข"
-        />
-      </div>
-
-      <template v-if="pickerRow === null" #footer="{ requestClose }">
-        <button type="button" class="btn qt-foot-btn" @click="requestClose">ยกเลิก</button>
-        <button type="button" class="btn qt-green qt-foot-btn qt-foot-main" :disabled="saving" @click="save">
-          {{ saving ? 'กำลังบันทึก…' : '✓ สร้างใบเสนอราคา' }}
-        </button>
-      </template>
-    </BaseModal>
+    <!-- ================= Mobile-First Quotation Builder ================= -->
+    <QuotationBuilderSheet
+      :open="builderOpen"
+      :initial-data="builderInitial"
+      @close="builderOpen = false"
+      @saved="handleBuilderSaved"
+    />
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
-import PageHeader from '../../../shared/components/PageHeader.vue';
+import DocumentHeading from '../components/DocumentHeading.vue';
+import QuotationBuilderSheet from '../components/QuotationBuilderSheet.vue';
+import MobileBottomSheet from '../../../shared/components/MobileBottomSheet.vue';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
-import BaseModal from '../../../shared/components/BaseModal.vue';
 import { askConfirm, toast } from '../../../shared/composables/useUiStore.js';
 import { crmGet, crmMutate, isExecutive, money } from '../composables/useCrmSession.js';
 
@@ -332,37 +518,116 @@ const router = useRouter();
 
 /* ---------------- List ---------------- */
 const listFilter = ref('');
+const appliedListSearch = ref('');
 const statusFilter = ref('');
+let listSearchTimer = null;
+
+watch(listFilter, (val) => {
+  clearTimeout(listSearchTimer);
+  const trimmed = val.trim();
+  if (trimmed === appliedListSearch.value) return;
+  listSearchTimer = setTimeout(() => {
+    appliedListSearch.value = trimmed;
+  }, 280);
+});
+
 const {
-  data: list,
+  data: listData,
   isLoading: listLoading,
   refetch,
 } = useQuery({
-  queryKey: ['crm-quotations'],
-  queryFn: ({ signal }) => crmGet('/quotations', { signal }),
+  queryKey: computed(() => ['crm', 'quotations', appliedListSearch.value]),
+  queryFn: ({ signal, queryKey: [, , q] }) => {
+    const url = q ? `/quotations?q=${encodeURIComponent(q)}` : '/quotations';
+    return crmGet(url, { signal });
+  },
+  placeholderData: (prev) => prev,
 });
-const allQuotes = computed(() => list.value?.quotations || []);
-const filteredQuotes = computed(() => {
+
+const allQuotes = computed(() => listData.value?.quotations || []);
+
+const localSearchedQuotes = computed(() => {
   const term = listFilter.value.trim().toLowerCase();
-  return allQuotes.value.filter(
-    (q) =>
-      (!statusFilter.value || q.status === statusFilter.value) &&
-      (!term || `${q.quote_no} ${q.customer_name}`.toLowerCase().includes(term))
+  if (!term) return allQuotes.value;
+  return allQuotes.value.filter((q) =>
+    `${q.quote_no || ''} ${q.customer_name || ''} ${q.customer_phone || ''}`.toLowerCase().includes(term)
   );
 });
-const openQuote = (id) => router.push({ name: 'quotations', query: { id } });
 
-/* ---------------- Document ---------------- */
+const statusCounts = computed(() => {
+  const counts = { all: 0, active: 0, expired: 0, revoked: 0 };
+  for (const q of localSearchedQuotes.value) {
+    counts.all += 1;
+    if (counts[q.status] != null) counts[q.status] += 1;
+  }
+  return counts;
+});
+
+const statusTabs = computed(() => [
+  { value: '', label: 'ทั้งหมด', count: statusCounts.value.all },
+  { value: 'active', label: 'ใช้งาน', count: statusCounts.value.active },
+  { value: 'expired', label: 'หมดอายุ', count: statusCounts.value.expired },
+  { value: 'revoked', label: 'ยกเลิก', count: statusCounts.value.revoked },
+]);
+
+const filteredQuotes = computed(() =>
+  statusFilter.value
+    ? localSearchedQuotes.value.filter((q) => q.status === statusFilter.value)
+    : localSearchedQuotes.value
+);
+
+function clearListSearch() {
+  listFilter.value = '';
+  appliedListSearch.value = '';
+}
+
+function resetListFilters() {
+  clearListSearch();
+  statusFilter.value = '';
+}
+
+function openQuote(id) {
+  router.push({ name: 'quotations', query: { id } });
+}
+
+function goBackToList() {
+  router.push({ name: 'quotations' });
+}
+
+/* ---------------- Detail / Preview ---------------- */
 const current = ref(null);
 const sending = ref(false);
+const moreSheetOpen = ref(false);
+const previewMode = ref('items');
+const docFrame = ref(null);
+const receiptFrame = ref(null);
+const frameHeight = ref('1080px');
+const receiptHeight = ref('620px');
+const pendingPrint = ref(false);
+
+function setDefaultPreviewMode() {
+  if (typeof window !== 'undefined' && window.innerWidth <= 800) {
+    previewMode.value = 'items';
+  } else {
+    previewMode.value = 'a4';
+  }
+}
+
 watch(
   () => route.query.id,
-  async (id) => {
+  async (id, prevId) => {
+    moreSheetOpen.value = false;
+    pendingPrint.value = false;
     if (!id) return;
+    if (!prevId || String(prevId) !== String(id)) {
+      setDefaultPreviewMode();
+    }
     if (current.value?.id !== Number(id)) current.value = null;
     try {
       const fresh = await crmGet(`/quotations/${id}`);
-      if (route.query.id === id) current.value = fresh;
+      if (String(route.query.id) === String(id)) {
+        current.value = fresh;
+      }
     } catch (e) {
       toast.error('เปิดใบเสนอราคาไม่สำเร็จ', e);
       router.replace({ name: 'quotations' });
@@ -371,40 +636,95 @@ watch(
   { immediate: true }
 );
 
-const docFrame = ref(null);
-const frameHeight = ref('1180px');
+function embedUrlOf(q, size = '') {
+  if (!q) return '';
+  let base = q.embed_url || '';
+  if (!base && q.share_url) {
+    try {
+      const u = new URL(q.share_url, window.location.origin);
+      base = `${u.pathname}?embed=1`;
+    } catch {
+      base = q.share_url;
+    }
+  }
+  if (!base) return '';
+  if (!size) return base;
+  return `${base}${base.includes('?') ? '&' : '?'}size=${encodeURIComponent(size)}`;
+}
 
-/** Grows the frame to the page's full height so the A4 sheet never scrolls inside the CRM. */
-function fitFrame() {
+function fitIframeHeight(frameEl, heightRef, fallback) {
   try {
-    const doc = docFrame.value?.contentDocument;
-    if (doc) frameHeight.value = `${doc.documentElement.scrollHeight + 4}px`;
+    const doc = frameEl?.contentDocument;
+    if (doc?.documentElement?.scrollHeight) {
+      heightRef.value = `${Math.max(400, doc.documentElement.scrollHeight + 8)}px`;
+    }
   } catch {
-    // Cross-origin frame: keep the default height.
+    heightRef.value = fallback;
   }
 }
-window.addEventListener('resize', fitFrame);
-onBeforeUnmount(() => window.removeEventListener('resize', fitFrame));
 
-/** Prints the embedded A4 page; falls back to opening it in a new tab. */
-function printDoc() {
+function fitAllFrames() {
+  if (docFrame.value) fitIframeHeight(docFrame.value, frameHeight, '1080px');
+  if (receiptFrame.value) fitIframeHeight(receiptFrame.value, receiptHeight, '620px');
+}
+
+function onDocFrameLoad() {
+  fitIframeHeight(docFrame.value, frameHeight, '1080px');
+  if (pendingPrint.value) {
+    pendingPrint.value = false;
+    triggerIframePrint(docFrame.value);
+  }
+}
+
+function onReceiptFrameLoad() {
+  fitIframeHeight(receiptFrame.value, receiptHeight, '620px');
+  if (pendingPrint.value) {
+    pendingPrint.value = false;
+    triggerIframePrint(receiptFrame.value);
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('resize', fitAllFrames);
+});
+onBeforeUnmount(() => {
+  clearTimeout(listSearchTimer);
+  window.removeEventListener('resize', fitAllFrames);
+});
+
+function triggerIframePrint(frameEl) {
   try {
-    docFrame.value.contentWindow.focus();
-    docFrame.value.contentWindow.print();
+    if (frameEl?.contentWindow) {
+      frameEl.contentWindow.focus();
+      frameEl.contentWindow.print();
+      return;
+    }
   } catch {
+    // Fallback below.
+  }
+  if (current.value?.share_url) {
     window.open(current.value.share_url, '_blank', 'noopener');
   }
 }
 
+function printDoc() {
+  if (!current.value) return;
+  if (previewMode.value === 'receipt80' && receiptFrame.value?.contentWindow) {
+    triggerIframePrint(receiptFrame.value);
+    return;
+  }
+  if (previewMode.value === 'a4' && docFrame.value?.contentWindow) {
+    triggerIframePrint(docFrame.value);
+    return;
+  }
+  pendingPrint.value = true;
+  previewMode.value = 'a4';
+}
+
 const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-/**
- * Phones: LINE's share link opens the app with the message ready to send.
- * PC/Mac: LINE has no share link for the desktop app (line.me/R/share only offers a download there),
- * so copy the message and open the installed LINE app; the user pastes it into the chat.
- */
-async function shareLine() {
-  const q = current.value;
+async function shareLine(q) {
+  if (!q) return;
   const text = `ใบเสนอราคา ${q.quote_no}\n${q.customer_name}\nยอดรวม ฿${money(q.total)}\n${q.share_url}`;
   if (isPhone) {
     window.location.href = `https://line.me/R/share?text=${encodeURIComponent(text)}`;
@@ -418,15 +738,19 @@ async function shareLine() {
   }
   window.location.href = 'line://';
 }
-async function copyLink() {
+
+async function copyLink(q) {
+  if (!q?.share_url) return;
   try {
-    await navigator.clipboard.writeText(current.value.share_url);
+    await navigator.clipboard.writeText(q.share_url);
     toast.success('คัดลอกลิงก์แล้ว');
   } catch {
-    toast.info('ลิงก์', current.value.share_url);
+    toast.info('ลิงก์ใบเสนอราคา', q.share_url);
   }
 }
+
 async function sendLine() {
+  if (!current.value) return;
   sending.value = true;
   try {
     await crmMutate(`/quotations/${current.value.id}/send-line`, 'POST');
@@ -437,7 +761,9 @@ async function sendLine() {
     sending.value = false;
   }
 }
+
 async function revoke() {
+  if (!current.value) return;
   const ok = await askConfirm({
     title: `ยกเลิกใบเสนอราคา ${current.value.quote_no}?`,
     message: 'ลูกค้าจะเปิดลิงก์ใบนี้ไม่ได้อีก',
@@ -449,847 +775,176 @@ async function revoke() {
     await crmMutate(`/quotations/${current.value.id}/revoke`, 'POST');
     current.value = { ...current.value, status: 'revoked' };
     refetch();
+    toast.success(`ยกเลิกใบเสนอราคา ${current.value.quote_no} แล้ว`);
   } catch (e) {
     toast.error('ยกเลิกไม่สำเร็จ', e);
   }
 }
 
-/* ---------------- Create ---------------- */
-const createOpen = ref(false);
-const saving = ref(false);
-let rowSeq = 0;
-const blankRow = () => ({ key: ++rowSeq, erp_product_code: '', product_name: '', unit: '', qty: 1, unit_price: 0 });
-const dateAfter = (days) => {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-const blankForm = () => ({
-  erp_customer_id: null,
-  customer_name: '',
-  walk_in_name: '',
-  customer_phone: '',
-  valid_until: dateAfter(15),
-  note: '',
-  items: [blankRow()],
-});
-const form = ref(blankForm());
-const pickedCode = ref('');
-const isDirty = computed(() =>
-  Boolean(form.value.erp_customer_id || form.value.walk_in_name.trim() || form.value.items.some((r) => r.product_name))
-);
+/* ---------------- Builder & Deep Links ---------------- */
+const builderOpen = ref(false);
+const builderInitial = ref(null);
 
-/* Product picker state (declared before openCreate, which resets it) */
-const pickerRow = ref(null);
-const pickerInput = ref(null);
-const productSearch = ref('');
-const productResults = ref([]);
-const productLoading = ref(false);
-
-/** Opens an empty form, or one copied from an existing quotation. */
 function openCreate(source = null) {
-  form.value = blankForm();
-  pickedCode.value = '';
-  customerSearch.value = '';
-  customerResults.value = [];
-  pickerRow.value = null;
-  if (source) {
-    if (source.erp_customer_id) {
-      form.value.erp_customer_id = source.erp_customer_id;
-      form.value.customer_name = source.customer_name;
-      pickedCode.value = source.erp_customer_code || '';
-    } else {
-      form.value.walk_in_name = source.customer_name;
-    }
-    form.value.customer_phone = source.customer_phone || '';
-    form.value.note = source.note || '';
-    form.value.items = (source.items || []).map((it) => ({
-      key: ++rowSeq,
-      erp_product_code: it.erp_product_code || '',
-      product_name: it.product_name,
-      unit: it.unit || '',
-      qty: Number(it.qty),
-      unit_price: Number(it.unit_price),
-    }));
-    if (!form.value.items.length) form.value.items = [blankRow()];
-  }
-  createOpen.value = true;
+  if (isExecutive.value) return;
+  builderInitial.value = source ? { ...source } : null;
+  builderOpen.value = true;
 }
 
-const addRow = () => form.value.items.push(blankRow());
-const lineAmount = (r) => Math.max(0, (Number(r.qty) || 0) * (Number(r.unit_price) || 0));
-const grandTotal = computed(() => form.value.items.reduce((s, r) => s + lineAmount(r), 0));
+function handleBuilderSaved(saved) {
+  builderOpen.value = false;
+  builderInitial.value = null;
+  current.value = saved;
+  refetch();
+  router.push({ name: 'quotations', query: { id: saved.id } });
+}
 
-/**
- * Debounced search that ignores replies to superseded keystrokes, so a slow
- * earlier response can never overwrite the results for what is typed now.
- */
-function liveSearch(fetcher, results, loading) {
-  let timer;
-  let seq = 0;
-  return (term) => {
-    clearTimeout(timer);
-    const q = term.trim();
-    const mine = ++seq;
-    if (!q) {
-      results.value = [];
-      loading.value = false;
+watch(
+  () => [
+    route.query.create,
+    route.query.erp_customer_id,
+    route.query.walk_in_name,
+    route.query.phone,
+    route.query.address,
+    route.query.duplicate,
+  ],
+  async ([createFlag, erpCustomerId, walkInName, phone, address, duplicateId]) => {
+    if (!createFlag && !duplicateId) return;
+    if (isExecutive.value) {
+      toast.warning('บัญชีผู้บริหารเป็นโหมดดูข้อมูลอย่างเดียว');
+      router.replace({ name: 'quotations' });
       return;
     }
-    loading.value = true;
-    timer = setTimeout(async () => {
+
+    if (duplicateId) {
       try {
-        const rows = await fetcher(q);
-        if (mine === seq) results.value = rows;
-      } catch {
-        if (mine === seq) results.value = [];
+        const src = await crmGet(`/quotations/${duplicateId}`);
+        openCreate(src);
+      } catch (e) {
+        toast.error('ดึงข้อมูลใบเสนอราคาเดิมไม่สำเร็จ', e);
       } finally {
-        if (mine === seq) loading.value = false;
+        router.replace({ name: 'quotations' });
       }
-    }, 250);
-  };
-}
+      return;
+    }
 
-const customerSearch = ref('');
-const customerResults = ref([]);
-const customerLoading = ref(false);
-const runCustomerSearch = liveSearch(
-  async (q) => {
-    const res = await crmGet(`/customers?q=${encodeURIComponent(q)}&per_page=10`);
-    return (Array.isArray(res) ? res : res?.data || []).slice(0, 10);
+    const prefill = {
+      walk_in_name: walkInName ? String(walkInName) : '',
+      customer_phone: phone ? String(phone) : '',
+      customer_address: address ? String(address) : '',
+    };
+
+    if (erpCustomerId) {
+      try {
+        const detail = await crmGet(`/customers/${erpCustomerId}`);
+        const c = detail?.customer;
+        if (c?.id) {
+          prefill.erp_customer_id = c.id;
+          prefill.erp_customer_code = c.erp_customer_code || '';
+          prefill.customer_name = c.customer_name || '';
+          prefill.walk_in_name = '';
+          prefill.customer_phone = prefill.customer_phone || c.phone || '';
+          prefill.customer_address = prefill.customer_address || c.address || '';
+          prefill.province = c.province || '';
+        }
+      } catch {
+        // Keep query-string fallback cleanly if customer detail fails.
+      }
+    }
+
+    openCreate(prefill);
+    router.replace({ name: 'quotations' });
   },
-  customerResults,
-  customerLoading
+  { immediate: true }
 );
-const searchCustomers = () => runCustomerSearch(customerSearch.value);
-function pickCustomer(c) {
-  form.value.erp_customer_id = c.id;
-  form.value.customer_name = c.customer_name;
-  if (!form.value.customer_phone) form.value.customer_phone = c.phone || '';
-  pickedCode.value = c.erp_customer_code;
-  customerSearch.value = '';
-  customerResults.value = [];
-}
-function clearCustomer() {
-  form.value.erp_customer_id = null;
-  form.value.customer_name = '';
-  pickedCode.value = '';
-}
-
-const runProductSearch = liveSearch(
-  async (q) => {
-    const res = await crmGet(`/product-catalog?q=${encodeURIComponent(q)}&per_page=20`);
-    if (res?.grouped_products?.length) return res.grouped_products;
-    // Fallback when the grouped catalogue is unavailable: one entry per price row.
-    return (res?.products || []).map((p) => ({
-      erp_product_code: `${p.erp_product_code}|${p.unit}`,
-      product_name: p.product_name,
-      small_unit: { unit: p.unit, price: Number(p.price) },
-      large_unit: null,
-      extra_units: [],
-      _code: p.erp_product_code,
-    }));
-  },
-  productResults,
-  productLoading
-);
-const searchProducts = () => runProductSearch(productSearch.value);
-const unitsOf = (p) => [p.small_unit, ...(p.extra_units || []), p.large_unit].filter((u) => u && u.unit);
-const codeOf = (p) => p._code || p.erp_product_code;
-
-async function openPicker(idx) {
-  pickerRow.value = idx;
-  await nextTick();
-  pickerInput.value?.focus();
-}
-function closePicker() {
-  pickerRow.value = null;
-}
-function pickProduct(p, u) {
-  const row = form.value.items[pickerRow.value];
-  Object.assign(row, {
-    erp_product_code: codeOf(p),
-    product_name: p.product_name,
-    unit: u.unit,
-    unit_price: Number(u.price),
-  });
-  closePicker();
-}
-
-async function save() {
-  const name = form.value.erp_customer_id ? form.value.customer_name : form.value.walk_in_name.trim();
-  const rows = form.value.items.filter((r) => r.product_name);
-  if (!name) return toast.warning('กรุณาเลือกลูกค้าจากทะเบียน หรือพิมพ์ชื่อลูกค้า');
-  if (!rows.length) return toast.warning('กรุณาเลือกสินค้าอย่างน้อย 1 รายการ');
-  if (rows.some((r) => !(Number(r.qty) > 0))) return toast.warning('กรุณาใส่จำนวนสินค้าให้มากกว่า 0');
-
-  const days = Math.round((new Date(form.value.valid_until) - new Date(dateAfter(0))) / 86400000);
-  saving.value = true;
-  try {
-    const saved = await crmMutate('/quotations', 'POST', {
-      erp_customer_id: form.value.erp_customer_id,
-      customer_name: name,
-      customer_phone: form.value.customer_phone || null,
-      note: form.value.note || null,
-      discount: 0,
-      valid_days: Math.min(90, Math.max(1, days || 15)),
-      items: rows.map((r) => ({
-        erp_product_code: r.erp_product_code || null,
-        product_name: r.product_name,
-        unit: r.unit || null,
-        qty: Number(r.qty),
-        unit_price: Number(r.unit_price) || 0,
-        line_discount: 0,
-      })),
-    });
-    createOpen.value = false;
-    current.value = saved;
-    refetch();
-    toast.success(`สร้างใบเสนอราคา ${saved.quote_no} แล้ว`);
-    router.push({ name: 'quotations', query: { id: saved.id } });
-  } catch (e) {
-    toast.error('บันทึกไม่สำเร็จ', e);
-  } finally {
-    saving.value = false;
-  }
-}
 
 /* ---------------- Formatting ---------------- */
+const cleanPhone = (p) => String(p || '').replace(/[^+\d]/g, '');
 const statusLabel = (s) => ({ active: 'ใช้งาน', expired: 'หมดอายุ', revoked: 'ยกเลิก' })[s] || s;
 const thaiDate = (d) =>
   d ? new Date(d).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' }) : '-';
 const thaiDateLong = (d) =>
   d ? new Date(d).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
 const hhmm = (d) => (d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '');
+const fmtQty = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '0';
+  return Number.isInteger(n) ? String(n) : n.toFixed(3).replace(/\.?0+$/, '');
+};
 </script>
 
 <style scoped>
-.qt {
+.qt-page {
   display: grid;
   gap: 14px;
 }
+
 .r {
   text-align: right;
 }
-.c {
-  text-align: center;
-}
-.b {
-  font-weight: 600;
-}
+
 .nowrap {
   white-space: nowrap;
 }
-.qt-green {
-  background: #16a34a;
-  border-color: #16a34a;
-  color: #fff;
-}
-.qt-green:hover:not(:disabled) {
-  background: #15803d;
-  border-color: #15803d;
-  color: #fff;
-}
-.qt-sm {
-  min-height: 34px;
-  padding: 5px 12px;
-  font-size: 13px;
-}
-.qt-code {
-  display: inline-block;
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--blue);
-  background: var(--blue-soft);
-  border-radius: 6px;
-  padding: 1px 6px;
-  white-space: nowrap;
-}
-.qt-empty {
-  text-align: center;
-  color: var(--muted);
-  padding: 36px 12px;
-}
+
 .qt-dim {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
-/* ---------- List ---------- */
-.qt-filters {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.qt-status {
-  width: 170px;
-}
-.qt-q {
-  width: 240px;
-}
-.qt-table-card {
-  padding: 0;
-  overflow: hidden;
-}
-.qt-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-.qt-table th {
-  text-align: left;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--muted);
-  background: #f8fafc;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-.qt-table th.r {
-  text-align: right;
-}
-.qt-table td {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-.qt-table tbody tr {
-  cursor: pointer;
-}
-.qt-table tbody tr:hover {
-  background: var(--blue-soft);
-}
-.qt-no {
-  font-weight: 700;
-  color: var(--blue);
-  white-space: nowrap;
-}
-.qt-amt {
-  font-weight: 700;
-  white-space: nowrap;
-}
 .qt-late {
   color: var(--red);
 }
-.qt-badge {
-  display: inline-block;
-  border-radius: 999px;
-  padding: 3px 10px;
+
+.qt-green {
+  background: linear-gradient(135deg, #1aa36f, #168a65);
+  border-color: #168a65;
+  color: #ffffff;
+  font-weight: 700;
+  min-height: 44px;
+}
+
+.qt-green:hover:not(:disabled) {
+  background: linear-gradient(135deg, #168a65, #11704f);
+  border-color: #11704f;
+  color: #ffffff;
+}
+
+.qt-create-btn {
+  min-height: 44px;
+  padding: 8px 18px;
+}
+
+.qt-code {
+  display: inline-flex;
+  align-items: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   font-weight: 700;
+  color: #0369a1;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  padding: 2px 7px;
   white-space: nowrap;
 }
-.qt-badge.active {
-  background: #fef3c7;
-  color: #92400e;
-}
-.qt-badge.expired {
-  background: #e5e7eb;
-  color: #374151;
-}
-.qt-badge.revoked {
-  background: #1f2937;
-  color: #fff;
+
+.qt-code-lg {
+  font-size: 13.5px;
+  padding: 4px 10px;
 }
 
-/* ---------- Document ---------- */
-.qt-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-.qt-actions a.btn {
-  text-decoration: none;
-}
-.qt-line {
-  background: #06c755;
-  border-color: #06c755;
-  color: #fff;
-}
-.qt-cancel,
-.qt-push {
-  margin-left: auto;
-}
-.qt-cancel {
-  color: var(--red);
-}
-.qt-seen {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-.qt-paper {
-  display: block;
-  width: 100%;
-  min-height: 600px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: #e5e7eb;
-}
-
-/* ---------- Create form ---------- */
-.qt-grid {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 12px;
-}
-.qt-span-7 {
-  grid-column: span 7;
-}
-.qt-span-6 {
-  grid-column: span 6;
-}
-.qt-span-5 {
-  grid-column: span 5;
-}
-.qt-field {
-  display: grid;
-  gap: 4px;
-  align-content: start;
-}
-.qt-field label {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.qt-field .input {
-  width: 100%;
-  min-height: 44px;
-  font-size: 15px;
-}
-.qt-field .input:disabled {
-  background: #f1f5f9;
-  color: var(--muted);
-}
-.qt-combo {
-  position: relative;
-}
-.qt-chosen {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 44px;
-  padding: 6px 6px 6px 12px;
-  border: 1px solid #93c5fd;
-  background: var(--blue-soft);
-  border-radius: 10px;
-  font-weight: 600;
-}
-.qt-chosen button {
-  border: 0;
-  background: none;
-  width: 34px;
-  height: 34px;
-  cursor: pointer;
-  color: var(--muted);
-}
-.qt-drop {
-  position: absolute;
-  z-index: 5;
-  top: 100%;
-  left: 0;
-  right: 0;
-  margin-top: 4px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
-  max-height: 280px;
-  overflow-y: auto;
-}
-.qt-drop button {
-  display: block;
-  width: 100%;
-  text-align: left;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  padding: 10px 12px;
-  font: inherit;
-  cursor: pointer;
-}
-.qt-drop button:hover {
-  background: var(--blue-soft);
-}
-.qt-drop small {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-}
-.qt-drop-hint {
-  padding: 10px 12px;
-  color: var(--muted);
-  font-size: 13px;
-}
-.qt-items-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin: 18px 0 8px;
-}
-.qt-items-head h4 {
-  margin: 0;
-  font-size: 15px;
-}
-.qt-items {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  overflow: hidden;
-}
-.qt-items-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 100px 120px 110px 40px;
-  gap: 10px;
-  align-items: center;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.qt-items-th {
-  background: #f8fafc;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--muted);
-  padding: 8px 12px;
-}
-.qt-product {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 48px;
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: #fff;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.qt-product.empty {
-  justify-content: center;
-  border-style: dashed;
-  color: var(--blue);
-  font-weight: 600;
-}
-.qt-product:hover {
-  background: var(--blue-soft);
-}
-.qt-product-copy {
-  display: grid;
-  min-width: 0;
-  flex: 1;
-}
-.qt-product-copy b {
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.qt-product-copy small {
-  color: var(--muted);
-  font-size: 12px;
-}
-.qt-change {
-  color: var(--blue);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.qt-num span,
-.qt-line-total span {
-  display: none;
-}
-.qt-num .input {
-  width: 100%;
-  text-align: right;
-  min-height: 40px;
-  font-size: 15px;
-}
-.qt-line-total {
-  text-align: right;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.qt-del {
-  border: 0;
-  background: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.qt-del:hover {
-  background: #fee2e2;
-}
-.qt-items-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 28px;
-  padding: 12px 62px 12px 12px;
-  font-weight: 700;
-  border-bottom: 2px solid #0f172a;
-}
-.qt-items-foot b {
-  font-size: 17px;
-}
-.qt-note {
-  width: 100%;
-  margin-top: 14px;
-  min-height: 44px;
-  font-size: 15px;
-}
-.qt-foot-btn {
-  min-height: 46px;
-  padding: 10px 26px;
-  font-size: 15px;
-}
-.qt-foot-main {
-  padding: 10px 36px;
-}
-
-/* Product picker */
-.qt-picker {
-  display: grid;
-  gap: 10px;
-}
-.qt-back {
-  justify-self: start;
-  border: 0;
-  background: none;
-  color: var(--blue);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 6px 0;
-}
-.qt-search {
-  position: relative;
-}
-.qt-search span {
-  position: absolute;
-  left: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  opacity: 0.6;
-}
-.qt-search .input {
-  width: 100%;
-  min-height: 48px;
-  padding-left: 38px;
-  font-size: 16px;
-}
-.qt-picker-list {
-  display: grid;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  max-height: 55vh;
-  overflow-y: auto;
-}
-.qt-pick {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.qt-pick-info {
-  display: grid;
-  gap: 2px;
-  justify-items: start;
-  min-width: 0;
-}
-.qt-pick-info b {
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.qt-pick-units {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  justify-content: flex-end;
-}
-.qt-unit {
-  border: 1px solid var(--blue);
-  color: var(--blue);
-  background: #fff;
-  border-radius: 999px;
-  padding: 7px 12px;
-  min-height: 38px;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.qt-unit:hover {
-  background: var(--blue);
-  color: #fff;
-}
-
-/* ---------- Phones & tablets ---------- */
-@media (max-width: 760px) {
-  .qt-status,
-  .qt-q {
-    flex: 1 1 140px;
-    width: auto;
-    min-height: 44px;
-  }
-  .qt-table thead {
-    display: none;
-  }
-  .qt-table,
-  .qt-table tbody,
-  .qt-table td {
-    display: block;
-  }
-  .qt-table tr {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 2px 10px;
-    padding: 12px 14px;
-    border-bottom: 1px solid var(--border);
-  }
-  .qt-table td {
-    padding: 0;
-    border: 0;
-  }
-  .qt-table td[data-label='ลูกค้า'] {
-    grid-column: 1;
-    grid-row: 1;
-    font-weight: 700;
-    font-size: 15px;
-  }
-  .qt-table td[data-label='ยอดรวม'] {
-    grid-column: 2;
-    grid-row: 1;
-  }
-  .qt-table td[data-label='เลขที่'] {
-    grid-column: 1;
-    font-size: 12.5px;
-  }
-  .qt-table td[data-label='สถานะ'] {
-    grid-column: 2;
-    grid-row: 2;
-    text-align: right;
-  }
-  .qt-table td[data-label='วันที่'],
-  .qt-table td[data-label='ยืนราคาถึง'] {
-    grid-column: 1;
-    font-size: 12.5px;
-    color: var(--muted);
-  }
-  .qt-table td[data-label='ยืนราคาถึง']::before {
-    content: 'ยืนราคาถึง ';
-  }
-  .qt-table td[data-label='รายการ'],
-  .qt-open-cell {
-    display: none !important;
-  }
-  .qt-cancel,
-  .qt-push {
-    margin-left: 0;
-  }
-  .qt-actions > * {
-    flex: 1 1 calc(50% - 8px);
-  }
-  .qt-span-7,
-  .qt-span-6,
-  .qt-span-5 {
-    grid-column: 1 / -1;
-  }
-  .qt-items-th {
-    display: none;
-  }
-  .qt-items-row {
-    grid-template-columns: 1fr 1fr 40px;
-    grid-template-areas: 'p p p' 'q u d' 't t t';
-    gap: 8px;
-  }
-  .qt-product {
-    grid-area: p;
-  }
-  .qt-items-row > .qt-num:nth-of-type(1) {
-    grid-area: q;
-  }
-  .qt-items-row > .qt-num:nth-of-type(2) {
-    grid-area: u;
-  }
-  .qt-del,
-  .qt-items-row > span:last-child {
-    grid-area: d;
-    align-self: end;
-  }
-  .qt-line-total {
-    grid-area: t;
-    display: flex;
-    justify-content: space-between;
-  }
-  .qt-num span,
-  .qt-line-total span {
-    display: block;
-    font-size: 12px;
-    color: var(--muted);
-    font-weight: 400;
-  }
-  .qt-num {
-    display: grid;
-    gap: 2px;
-  }
-  .qt-items-foot {
-    padding-right: 12px;
-    justify-content: space-between;
-  }
-  .qt-pick {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .qt-pick-units {
-    justify-content: flex-start;
-  }
-}
-
-/* ---------- Polish ---------- */
-.qt-table-card {
-  border-radius: 16px;
-  border: 1px solid #dbe7ef;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(21, 133, 192, 0.06);
-}
-.qt-table th {
-  background: linear-gradient(#f7fbfe, #eef5fa);
-  color: #1d3b52;
-  text-transform: none;
-  letter-spacing: 0.01em;
-  padding: 12px 14px;
-}
-.qt-table td {
-  padding: 14px;
-}
-.qt-table tbody tr {
-  transition: background 0.15s ease, box-shadow 0.15s ease;
-}
-.qt-table tbody tr:hover {
-  background: #f3f9fd;
-  box-shadow: inset 3px 0 0 #1585c0;
-}
-.qt-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-.qt-no {
-  font-family: ui-monospace, Consolas, monospace;
-  color: #1585c0;
-  letter-spacing: 0.02em;
-}
-.qt-amt {
-  font-variant-numeric: tabular-nums;
-  color: #1d3b52;
-  font-size: 15px;
-}
 .qt-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 11px 4px 9px;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
 }
+
 .qt-badge::before {
   content: '';
   width: 7px;
@@ -1297,170 +952,601 @@ const hhmm = (d) => (d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digi
   border-radius: 50%;
   background: currentColor;
 }
+
 .qt-badge.active {
   background: #e7f6ee;
   color: #168a65;
 }
+
 .qt-badge.expired {
   background: #f1f5f9;
   color: #64748b;
 }
+
 .qt-badge.revoked {
   background: #fdecec;
   color: #c0392b;
 }
-.qt-filters .input {
-  border-radius: 12px;
-  min-height: 42px;
-  border-color: #dbe7ef;
-  background: #fff;
-}
-.qt-filters .input:focus,
-.qt-field .input:focus,
-.qt-num .input:focus,
-.qt-note:focus,
-.qt-search .input:focus {
-  border-color: #1585c0;
-  box-shadow: 0 0 0 3px rgba(21, 133, 192, 0.15);
-  outline: none;
-}
-.qt-green {
-  background: linear-gradient(135deg, #1aa36f, #168a65);
-  border-color: #168a65;
-  box-shadow: 0 4px 12px rgba(22, 138, 101, 0.25);
-  border-radius: 12px;
-  font-weight: 700;
-}
-.qt-green:hover:not(:disabled) {
-  background: linear-gradient(135deg, #168a65, #11704f);
-  transform: translateY(-1px);
+
+/* ---------- Toolbar (Tabs + Search) ---------- */
+.qt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-/* Form */
-.qt-form {
+.qt-seg {
+  min-width: 0;
+}
+
+.qt-seg > .btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.qt-tab-cnt {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.qt-search-pill {
+  flex: 1 1 260px;
+  max-width: 380px;
+}
+
+.qt-search-pill .qt-search-input {
+  min-height: 44px;
+  font-size: 16px;
+  padding: 9px 48px 9px 38px;
+}
+
+.qt-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.qt-search-clear {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
   display: grid;
-  gap: 4px;
+  place-items: center;
+  padding: 0;
 }
-.qt-grid {
-  padding: 16px;
-  background: #f7fbfe;
-  border: 1px solid #dbe7ef;
-  border-radius: 14px;
+
+.qt-search-clear span {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
 }
-.qt-field label {
-  font-weight: 600;
-  color: #1d3b52;
+
+.qt-empty-card {
+  padding: 20px;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
 }
-.qt-field .input,
-.qt-num .input,
-.qt-note {
-  border-radius: 10px;
-  border-color: #cfdde8;
-  background: #fff;
+
+.qt-reset-btn {
+  min-height: 44px;
 }
-.qt-items-head h4 {
+
+/* ---------- Mobile List Cards ---------- */
+.qt-mob-list {
+  display: none;
+  gap: 10px;
+}
+
+.qt-mob-card {
+  padding: 12px 14px;
+  display: grid;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.qt-mob-row1 {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qt-mob-cust {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.qt-mob-total {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0369a1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qt-mob-row2 {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #1d3b52;
-}
-.qt-items-head h4::before {
-  content: '';
-  width: 4px;
-  height: 18px;
-  border-radius: 4px;
-  background: #1585c0;
-}
-.qt-items-head .btn {
-  border-radius: 10px;
-  color: #1585c0;
-  border-color: #b9d8ea;
-  background: #fff;
-  font-weight: 600;
-}
-.qt-items-head .btn:hover {
-  background: #eaf5fb;
-}
-.qt-items {
-  border-color: #dbe7ef;
-  border-radius: 14px;
-}
-.qt-items-th {
-  background: #eef5fa;
-  color: #1d3b52;
-}
-.qt-items-row:not(.qt-items-th):hover {
-  background: #fafcfe;
-}
-.qt-product {
-  border-color: #cfdde8;
-}
-.qt-product.empty {
-  border: 1.5px dashed #8cc3e0;
-  background: #f5fafd;
-  color: #1585c0;
-}
-.qt-product.empty:hover {
-  background: #e8f4fb;
-  border-color: #1585c0;
-}
-.qt-line-total {
-  color: #1d3b52;
-  font-variant-numeric: tabular-nums;
-}
-.qt-del {
-  color: #94a3b8;
-}
-.qt-del:hover {
-  color: #c0392b;
-}
-.qt-items-foot {
-  align-items: center;
-  border-bottom: 0;
-  background: linear-gradient(135deg, #1d3b52, #1585c0);
-  color: #fff;
-}
-.qt-items-foot span {
-  font-weight: 500;
-  opacity: 0.9;
-}
-.qt-items-foot b {
-  font-size: 22px;
-  font-variant-numeric: tabular-nums;
-}
-.qt-items-foot b::before {
-  content: '฿ ';
-  font-size: 15px;
-  opacity: 0.8;
-}
-.qt-foot-btn {
-  border-radius: 12px;
+  flex-wrap: wrap;
 }
 
-/* Picker */
-.qt-picker-list {
-  border-color: #dbe7ef;
-  border-radius: 14px;
+.qt-mob-date {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-right: auto;
 }
-.qt-pick:hover {
-  background: #f7fbfe;
+
+.qt-mob-row3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f5f9;
 }
-.qt-unit {
-  border-color: #b9d8ea;
-  color: #1585c0;
-  font-weight: 600;
+
+.qt-mob-meta {
+  font-size: 12.5px;
+  color: var(--muted);
 }
-.qt-unit:hover {
-  background: #1585c0;
-  border-color: #1585c0;
+
+.qt-mob-quick-icons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
-.qt-drop {
-  border-color: #dbe7ef;
+
+.qt-mini-action {
+  min-height: 44px;
+  min-width: 52px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.qt-mini-action.line {
+  background: #ecfdf5;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+/* ---------- Desktop Table ---------- */
+.qt-table-card {
+  overflow: hidden;
+}
+
+.qt-table tbody tr {
+  cursor: pointer;
+}
+
+.qt-no {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  color: #0369a1;
+  white-space: nowrap;
+}
+
+.qt-cust-cell {
+  white-space: normal;
+  min-width: 190px;
+}
+
+.qt-sub-phone {
+  display: block;
+}
+
+.qt-amt {
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+}
+
+.qt-sm {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* ---------- Detail View ---------- */
+.qt-detail {
+  display: grid;
+  gap: 12px;
+}
+
+.qt-desktop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.qt-desktop-actions .btn {
+  min-height: 44px;
+}
+
+.qt-push {
+  margin-left: auto;
+}
+
+.qt-line {
+  background: #06c755;
+  border-color: #06c755;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.qt-line:hover:not(:disabled) {
+  background: #05b04b;
+  border-color: #05b04b;
+  color: #ffffff;
+}
+
+.qt-line-oa-btn {
+  background: #0369a1;
+  border-color: #0369a1;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.qt-line-oa-btn:hover:not(:disabled) {
+  background: #075985;
+  border-color: #075985;
+  color: #ffffff;
+}
+
+.qt-hero {
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.qt-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qt-hero-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qt-mob-back-pill {
+  display: none;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 13.5px;
+}
+
+.qt-hero-total-wrap {
+  text-align: right;
+  margin-left: auto;
+}
+
+.qt-hero-total-wrap small {
+  display: block;
+  font-size: 11.5px;
+}
+
+.qt-hero-total {
+  font-size: 22px;
+  font-weight: 800;
+  color: #0369a1;
+  font-variant-numeric: tabular-nums;
+}
+
+.qt-hero-customer h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.qt-hero-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.qt-hero-contacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qt-tel-btn,
+.qt-hero-contacts .qt-line-oa-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+.qt-seen {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.qt-hero-vat {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-variant-numeric: tabular-nums;
 }
+
+.qt-hero-vat span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.qt-hero-vat b {
+  font-size: 14px;
+  color: #0f172a;
+}
+
+/* Mobile Detail Items */
+.qt-detail-items-wrap {
+  display: grid;
+  gap: 10px;
+}
+
+.qt-detail-item {
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+}
+
+.qt-detail-item-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.qt-line-no {
+  font-size: 12px;
+  font-weight: 800;
+  color: #64748b;
+  background: #f1f5f9;
+  border-radius: 6px;
+  padding: 2px 7px;
+  flex-shrink: 0;
+}
+
+.qt-detail-item-title {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+
+.qt-detail-item-title strong {
+  font-size: 14.5px;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+
+.qt-detail-item-amt {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.qt-detail-item-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.qt-detail-summary {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.qt-baht-text {
+  background: #eff6ff;
+  color: #0369a1;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.qt-note-box p {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  white-space: pre-wrap;
+}
+
+.qt-summary-rows {
+  display: grid;
+  gap: 6px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.qt-summary-rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qt-summary-rows > div.grand {
+  border-top: 1.5px solid #cbd5e1;
+  padding-top: 8px;
+  margin-top: 2px;
+  font-size: 16px;
+  color: #0369a1;
+}
+
+/* A4 / 80mm Frames */
+.qt-frame-shell {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: #e5e7eb;
+}
+
+.qt-receipt-shell {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+}
+
 .qt-paper {
-  border-radius: 16px;
-  background: #e9eff4;
-  box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.06);
+  display: block;
+  width: 100%;
+  min-height: 520px;
+  border: 0;
+  background: #e5e7eb;
+}
+
+.qt-paper-80 {
+  width: min(360px, 100%);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+/* Sticky Mobile Action Bar */
+.qt-sticky-bar {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom, 0px));
+  z-index: 35;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-top: 1px solid #cbd5e1;
+  box-shadow: 0 -6px 24px rgba(15, 23, 42, 0.1);
+  padding: 8px 12px;
+  align-items: center;
+  gap: 6px;
+}
+
+.qt-sticky-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.qt-sticky-more {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 18px;
+  font-weight: 800;
+  flex: 0 0 44px;
+}
+
+.qt-more-sheet-list {
+  display: grid;
+  gap: 8px;
+}
+
+.qt-sheet-action {
+  width: 100%;
+  min-height: 48px;
+  justify-content: flex-start;
+  padding: 10px 16px;
+  font-size: 15px;
+}
+
+@media (max-width: 800px) {
+  .qt-desktop-actions {
+    display: none;
+  }
+
+  .qt-mob-list {
+    display: grid;
+  }
+
+  .qt-mob-back-pill {
+    display: inline-flex;
+  }
+
+  .qt-search-pill {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+
+  .qt-seg {
+    width: 100%;
+  }
+
+  .qt-seg > .btn {
+    min-height: 44px;
+    font-size: 12.5px;
+    padding: 8px 6px;
+  }
+
+  .qt-detail {
+    padding-bottom: 68px;
+  }
+
+  .qt-sticky-bar {
+    display: flex;
+  }
 }
 </style>

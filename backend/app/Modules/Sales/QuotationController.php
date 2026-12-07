@@ -3,6 +3,7 @@
 namespace App\Modules\Sales;
 
 use App\Modules\CRM\CustomerAccess;
+use App\Modules\ERPIntegration\SalesRules;
 use App\Modules\LINE\LineConfig;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
@@ -22,15 +23,63 @@ final class QuotationController
     public function index(Request $request): JsonResponse
     {
         $user = $this->staff();
-        $quotes = $this->visibleQuotes($user)
+        $rawSearch = $request->query('q');
+        $search = is_string($rawSearch) ? trim($rawSearch) : '';
+        $rawStatus = $request->query('status', 'all');
+        $status = is_string($rawStatus) ? strtolower(trim($rawStatus)) : 'all';
+
+        $query = $this->visibleQuotes($user)
+            ->leftJoin('staff_users as s', 's.id', '=', 'q.staff_user_id');
+
+        if ($search !== '') {
+            $likeOp = SalesRules::likeOperator();
+            $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $search).'%';
+            $query->where(function (Builder $w) use ($likeOp, $like): void {
+                $w->where('q.quote_no', $likeOp, $like)
+                    ->orWhere('q.customer_name', $likeOp, $like)
+                    ->orWhere('q.customer_phone', $likeOp, $like);
+            });
+        }
+
+        $today = now()->toDateString();
+        if ($status === 'revoked') {
+            $query->whereNotNull('q.revoked_at');
+        } elseif ($status === 'expired') {
+            $query->whereNull('q.revoked_at')->where('q.valid_until', '<', $today);
+        } elseif ($status === 'active') {
+            $query->whereNull('q.revoked_at')->where('q.valid_until', '>=', $today);
+        }
+
+        $quotes = $query
             ->orderByDesc('q.id')
-            ->limit(100)
-            ->select(['q.id', 'q.quote_no', 'q.customer_name', 'q.total', 'q.valid_until', 'q.revoked_at', 'q.view_count', 'q.last_viewed_at', 'q.created_at', 'q.share_token'])
+            ->limit(200)
+            ->select([
+                'q.id',
+                'q.quote_no',
+                'q.erp_customer_id',
+                'q.customer_name',
+                'q.customer_phone',
+                'q.subtotal',
+                'q.discount',
+                'q.total',
+                'q.valid_until',
+                'q.revoked_at',
+                'q.view_count',
+                'q.last_viewed_at',
+                'q.created_at',
+                'q.share_token',
+                's.name as staff_name',
+            ])
             ->selectSub(DB::table('sales_quotation_items as i')->selectRaw('count(*)')->whereColumn('i.quotation_id', 'q.id'), 'items_count')
             ->get();
 
         return response()->json(['quotations' => $quotes->map(fn (object $q): array => [
             ...$this->summary($q, $request),
+            'erp_customer_id' => $q->erp_customer_id ? (int) $q->erp_customer_id : null,
+            'customer_phone' => $q->customer_phone,
+            'subtotal' => (float) $q->subtotal,
+            'discount' => (float) $q->discount,
+            'staff_name' => $q->staff_name,
             'items_count' => (int) $q->items_count,
         ])->values()]);
     }
@@ -92,28 +141,35 @@ final class QuotationController
             abort_unless($allowed, 403, 'ไม่มีสิทธิ์ออกใบเสนอราคาให้ร้านนี้');
         }
 
+        $nullableTrim = static function (mixed $v): ?string {
+            $s = trim((string) ($v ?? ''));
+
+            return $s !== '' ? $s : null;
+        };
+
         $lines = [];
         $subtotal = 0.0;
         foreach (array_values($data['items']) as $i => $item) {
             $gross = round((float) $item['qty'] * (float) $item['unit_price'], 2);
             $lineDiscount = min($gross, round((float) ($item['line_discount'] ?? 0), 2));
-            $amount = $gross - $lineDiscount;
+            $amount = round($gross - $lineDiscount, 2);
             $subtotal += $amount;
             $lines[] = [
                 'line_no' => $i + 1,
-                'erp_product_code' => $item['erp_product_code'] ?? null,
+                'erp_product_code' => $nullableTrim($item['erp_product_code'] ?? null),
                 'product_name' => trim($item['product_name']),
-                'unit' => $item['unit'] ?? null,
-                'qty' => $item['qty'],
+                'unit' => $nullableTrim($item['unit'] ?? null),
+                'qty' => round((float) $item['qty'], 3),
                 'unit_price' => round((float) $item['unit_price'], 2),
                 'line_discount' => $lineDiscount,
                 'amount' => $amount,
             ];
         }
+        $subtotal = round($subtotal, 2);
         $discount = min($subtotal, round((float) ($data['discount'] ?? 0), 2));
         $validDays = (int) ($data['valid_days'] ?? config('popstar.quotation.valid_days', 7));
 
-        $id = DB::transaction(function () use ($data, $user, $lines, $subtotal, $discount, $validDays): int {
+        $id = DB::transaction(function () use ($data, $user, $lines, $subtotal, $discount, $validDays, $nullableTrim): int {
             $now = now();
             $prefix = 'QT-'.$now->format('ym').'-';
             $this->lockQuoteNumbering();
@@ -126,12 +182,12 @@ final class QuotationController
                 'staff_user_id' => $user->id,
                 'erp_customer_id' => $data['erp_customer_id'] ?? null,
                 'customer_name' => trim($data['customer_name']),
-                'customer_phone' => $data['customer_phone'] ?? null,
-                'customer_address' => $data['customer_address'] ?? null,
+                'customer_phone' => $nullableTrim($data['customer_phone'] ?? null),
+                'customer_address' => $nullableTrim($data['customer_address'] ?? null),
                 'subtotal' => $subtotal,
                 'discount' => $discount,
-                'total' => $subtotal - $discount,
-                'note' => $data['note'] ?? null,
+                'total' => round($subtotal - $discount, 2),
+                'note' => $nullableTrim($data['note'] ?? null),
                 'valid_until' => $now->copy()->addDays($validDays)->toDateString(),
                 'created_at' => $now,
                 'updated_at' => $now,
@@ -283,7 +339,7 @@ final class QuotationController
         $expired = now()->startOfDay()->gt($q->valid_until);
 
         return [
-            'id' => $q->id,
+            'id' => (int) $q->id,
             'quote_no' => $q->quote_no,
             'customer_name' => $q->customer_name,
             'total' => (float) $q->total,
@@ -293,6 +349,7 @@ final class QuotationController
             'last_viewed_at' => $q->last_viewed_at,
             'created_at' => $q->created_at,
             'share_url' => $this->publicUrl($q->share_token, $request),
+            'embed_url' => '/api/q/'.$q->share_token.'?embed=1',
         ];
     }
 

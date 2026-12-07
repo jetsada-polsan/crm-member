@@ -1,0 +1,141 @@
+.customer-document {
+  --customer-ink: #111827;
+  --customer-line: #d1d5db;
+  --customer-tint: #f1f5f9;
+  max-width: 1440px;
+  margin-inline: auto;
+  color: var(--customer-ink);
+  font-family: Sarabun, 'Noto Sans Thai', Tahoma, sans-serif;
+}
+
+.customer-document :is(button, input, select) {
+  font-family: inherit;
+}
+
+.customer-document-panel,
+.customer-document .app-group-list {
+  border: 1px solid var(--customer-ink);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.customer-document .table th {
+  border-bottom-color: var(--customer-ink);
+  background: var(--customer-tint);
+  color: var(--customer-ink);
+  font-weight: 700;
+}
+
+.customer-document .table td {
+  border-bottom-color: var(--customer-line);
+}
+
+.customer-document .table :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--customer-line);
+}
+
+.customer-document .head-filter :is(input, select),
+.customer-document .app-search-pill {
+  min-height: 44px;
+  border-color: var(--customer-line);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.customer-document .pager {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 0 0 5px 5px;
+  background: var(--customer-ink);
+  color: #fff;
+}
+
+.customer-document .pager .muted {
+  color: #e5e7eb;
+}
+
+.customer-document .app-list-row {
+  min-height: 56px;
+}
+
+.customer-document .app-list-title {
+  overflow-wrap: anywhere;
+}
+
+.customer-document .customer-account-code {
+  color: var(--customer-ink);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.customer-identity-top,
+.customer-identity-controls,
+.customer-identity-actions,
+.customer-identity-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.customer-identity-top,
+.customer-identity-controls {
+  justify-content: space-between;
+  align-items: start;
+}
+
+.customer-identity-top h2 {
+  margin: 0 0 4px;
+  color: var(--customer-ink);
+  overflow-wrap: anywhere;
+}
+
+.customer-identity-status {
+  margin-top: 10px;
+}
+
+.customer-identity-account {
+  min-width: min(210px, 100%);
+  margin: 0;
+  border: 1px solid var(--customer-ink);
+  border-radius: 5px;
+  text-align: center;
+}
+
+.customer-identity-account dt {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--customer-ink);
+  background: var(--customer-tint);
+  font-weight: 700;
+}
+
+.customer-identity-account dd {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.customer-identity-controls {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--customer-line);
+}
+
+.customer-document details summary {
+  cursor: pointer;
+  color: #4b5563;
+}
+
+@media (max-width: 620px) {
+  .customer-identity-account {
+    width: 100%;
+  }
+
+  .customer-identity-controls .btn {
+    min-height: 44px;
+  }
+}
