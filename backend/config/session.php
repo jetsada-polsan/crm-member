@@ -169,7 +169,10 @@ return [
     |
     */
 
-    'secure' => env('SESSION_SECURE_COOKIE'),
+    'secure' => match (env('SESSION_SECURE_COOKIE')) {
+        '', null => null,
+        default => filter_var(env('SESSION_SECURE_COOKIE'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
+    },
 
     /*
     |--------------------------------------------------------------------------
