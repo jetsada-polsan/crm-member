@@ -15,9 +15,14 @@ SERVER_ADDRESS = "192.168.88.201"
 VPN_GATEWAY = "192.168.88.1"
 
 
+# The VPN gateway, plus Server 201 itself so local tools such as Popstar Sync Center can read the status.
+# Every other LAN address is still refused, and the dashboard still asks for its password.
+ALLOWED_CLIENTS = {VPN_GATEWAY, SERVER_ADDRESS}
+
+
 class VpnMonitorServer(monitor.ThreadingHTTPServer):
     def verify_request(self, request, client_address):
-        return client_address[0] == VPN_GATEWAY
+        return client_address[0] in ALLOWED_CLIENTS
 
 
 class VpnMonitorHandler(monitor.MonitorHandler):
@@ -82,7 +87,7 @@ def main():
     VpnMonitorHandler.password_file = password_file
     monitor.MonitorHandler = VpnMonitorHandler
     monitor.ThreadingHTTPServer = VpnMonitorServer
-    print(f"Allowing VPN gateway {VPN_GATEWAY} only. Password file: {password_file}")
+    print(f"Allowing {VPN_GATEWAY} (VPN gateway) and {SERVER_ADDRESS} (this server) only. Password file: {password_file}")
     monitor.BPLUS_BRIDGE = LocalBridge(Path(__file__).resolve().with_name("local_bridge.ps1"))
     try:
         return monitor.main()
