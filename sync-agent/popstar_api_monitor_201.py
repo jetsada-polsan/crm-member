@@ -33,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -459,16 +459,33 @@ def run_push_sync(kind: str, cfg: dict[str, str]) -> dict[str, Any]:
             AUTO_SYNC_STATE["running"] = False
 
 
+MASTER_SLOT_GRACE_MINUTES = 60  # a slot missed while busy or restarting still runs within this window
+
+
+def due_master_slot(now_dt: datetime, slots: list[str], fired: set[tuple[str, str]]) -> str | None:
+    """Today's slot that has started within the grace window and has not run yet, if any."""
+    today = now_dt.strftime("%Y-%m-%d")
+    for hhmm in reversed(slots):
+        hh, mm = (int(x) for x in hhmm.split(":"))
+        start = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if start <= now_dt < start + timedelta(minutes=MASTER_SLOT_GRACE_MINUTES):
+            return None if (today, hhmm) in fired else hhmm
+    return None
+
+
 def scheduler_loop() -> None:
-    """Push sync on fixed daily times (POPSTAR_SYNC_TIMES, e.g. 08:00,13:00,18:00) or interval minutes."""
-    last_attempt_at = 0.0
+    """Bills every POPSTAR_AUTO_SYNC_MINUTES (default 15): small, and keeps sales and points current.
+    Master tables (customers, products, members, salespersons) are full re-sends, so they only run at
+    POPSTAR_SYNC_TIMES (default 08:00,13:00,18:00); leave that empty to use POPSTAR_MASTER_SYNC_MINUTES instead.
+    """
+    # Attempt times, not success times: a failing run waits for the next slot instead of retrying every loop.
+    last_invoice_attempt_at = 0.0
     last_masters_attempt_at = 0.0
     fired_slots: set[tuple[str, str]] = set()
     while True:
         time.sleep(20)
         cfg = load_env_files()
-        raw_times = cfg.get("POPSTAR_SYNC_TIMES", "08:00,13:00,18:00")
-        sync_times = parse_sync_times(raw_times)
+        sync_times = parse_sync_times(cfg.get("POPSTAR_SYNC_TIMES", "08:00,13:00,18:00"))
         with STATE_LOCK:
             enabled = AUTO_SYNC_STATE["enabled"]
             interval = max(5, int(AUTO_SYNC_STATE["interval_minutes"]))
@@ -476,28 +493,25 @@ def scheduler_loop() -> None:
         if not enabled:
             continue
 
-        if sync_times:
+        if BPLUS_BRIDGE is not None:
             now_dt = datetime.now()
-            today = now_dt.strftime("%Y-%m-%d")
-            hhmm = now_dt.strftime("%H:%M")
-            slot = (today, hhmm)
-            if hhmm not in sync_times or slot in fired_slots:
-                continue
-            fired_slots = {s for s in fired_slots if s[0] == today}
-            fired_slots.add(slot)
-            if BPLUS_BRIDGE is not None:
-                run_push_sync("masters", cfg)
-            run_push_sync("invoices" if BPLUS_BRIDGE is not None else "customers", cfg)
-            continue
+            if sync_times:
+                slot = due_master_slot(now_dt, sync_times, fired_slots)
+                if slot:
+                    today = now_dt.strftime("%Y-%m-%d")
+                    fired_slots = {s for s in fired_slots if s[0] == today} | {(today, slot)}
+                    result = run_push_sync("masters", cfg)
+                    if str(result.get("error") or "").startswith("กำลังซิงก์รอบอื่น"):
+                        fired_slots.discard((today, slot))  # a manual sync was running: try again next loop
+            else:
+                master_minutes = max(15, int(cfg.get("POPSTAR_MASTER_SYNC_MINUTES", "60") or 60))
+                if time.time() - last_masters_attempt_at >= master_minutes * 60:
+                    last_masters_attempt_at = time.time()
+                    run_push_sync("masters", cfg)
 
-        if time.time() - last_attempt_at < interval * 60:
-            continue
-        last_attempt_at = time.time()
-        master_minutes = max(15, int(cfg.get("POPSTAR_MASTER_SYNC_MINUTES", "60") or 60))
-        if BPLUS_BRIDGE is not None and time.time() - last_masters_attempt_at >= master_minutes * 60:
-            last_masters_attempt_at = time.time()
-            run_push_sync("masters", cfg)
-        run_push_sync("invoices" if BPLUS_BRIDGE is not None else "customers", cfg)
+        if time.time() - last_invoice_attempt_at >= interval * 60:
+            last_invoice_attempt_at = time.time()
+            run_push_sync("invoices" if BPLUS_BRIDGE is not None else "customers", cfg)
 
 
 def render_login_html(error_msg: str = "", *, setup: bool = False) -> str:
@@ -651,9 +665,8 @@ async function refreshAll(testSql=false){{
   document.getElementById('qSent').textContent = qc.sent || 0;
   document.getElementById('lastRun').textContent = d.auto_sync?.last_run_at || 'ยังไม่เคยซิงก์';
   document.getElementById('autoTag').textContent = d.auto_sync?.enabled
-    ? ((d.auto_sync.sync_times && d.auto_sync.sync_times.length)
-        ? ('Auto รอบ ' + d.auto_sync.sync_times.join(', '))
-        : ('Auto ทุก ' + d.auto_sync.interval_minutes + ' นาที'))
+    ? ('Auto บิลทุก ' + d.auto_sync.interval_minutes + ' นาที · ข้อมูลหลัก '
+        + ((d.auto_sync.sync_times && d.auto_sync.sync_times.length) ? ('รอบ ' + d.auto_sync.sync_times.join(', ')) : 'ตามช่วงเวลา'))
     : 'Manual';
 
   const rows = (d.logs || []).map(l => `<tr><td>${{l.time}}</td><td><span class="tag ${{l.level==='ok'?'ok':'err'}}">${{l.level}}</span></td><td><code>${{l.action}}</code></td><td>${{l.detail}}</td></tr>`).join('');
