@@ -11,6 +11,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class CrmController
@@ -104,12 +105,44 @@ final class CrmController
             $lastPage = max(1, (int) ceil($total / $perPage));
             $page = min($page, $lastPage);
 
-            return response()->json([
-                'data' => $q->select('c.id', 'c.erp_customer_code', 'c.customer_name', 'c.phone')
+            $payload = [
+                'data' => $q->select('c.id', 'c.erp_customer_code', 'c.customer_name', 'c.phone', 'c.province', 'c.address')
                     ->orderBy('c.customer_name')->orderBy('c.id')
                     ->offset(($page - 1) * $perPage)->limit($perPage)->get(),
                 'meta' => ['current_page' => $page, 'last_page' => $lastPage, 'per_page' => $perPage, 'total' => $total],
-            ]);
+            ];
+
+            if ($request->boolean('include_leads')) {
+                if ($statusFilter === 'purchasing') {
+                    $payload['leads'] = [];
+                } else {
+                    $user = Auth::guard('staff')->user();
+                    $leadQuery = DB::table('crm_leads as l')
+                        ->whereNull('l.converted_erp_customer_id');
+                    if ($user && ! CustomerAccess::isManager($user)) {
+                        $leadQuery->where('l.owner_staff_id', $user->id);
+                    }
+                    if ($search !== '') {
+                        $likeOp = SalesRules::likeOperator();
+                        $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $search).'%';
+                        $leadQuery->where(function ($w) use ($likeOp, $like): void {
+                            $w->where('l.shop_name', $likeOp, $like)
+                                ->orWhere('l.phone', $likeOp, $like)
+                                ->orWhere('l.province', $likeOp, $like);
+                        });
+                    }
+                    if ($province !== '') {
+                        $leadQuery->where('l.province', $province);
+                    }
+                    $payload['leads'] = $leadQuery
+                        ->select('l.id', 'l.shop_name as customer_name', 'l.phone', 'l.province', 'l.address', 'l.pipeline_stage')
+                        ->orderBy('l.shop_name')->orderBy('l.id')
+                        ->limit(20)
+                        ->get();
+                }
+            }
+
+            return response()->json($payload);
         }
 
         $statusFilter = trim((string) $request->query('status', 'all'));
@@ -127,7 +160,7 @@ final class CrmController
                 'c.salesperson_code', 'c.salesperson_name', 'c.updated_at',
             ];
             if ($sort === 'code_asc') {
-                $q->orderBy('c.erp_customer_code');
+                $q->orderBy('c.erp_customer_code')->orderBy('c.source_system')->orderBy('c.id');
             } else {
                 $q->orderBy('c.customer_name');
             }
@@ -244,7 +277,7 @@ final class CrmController
         } elseif ($sort === 'recent_purchase') {
             $q->orderByDesc('inv_agg.last_purchase_at')->orderBy('c.customer_name');
         } elseif ($sort === 'code_asc') {
-            $q->orderBy('c.erp_customer_code');
+            $q->orderBy('c.erp_customer_code')->orderBy('c.source_system')->orderBy('c.id');
         } else {
             $q->orderBy('c.customer_name');
         }
@@ -361,18 +394,20 @@ final class CrmController
         ]);
         $from = $dates['from'] ?? null;
         $to = $dates['to'] ?? null;
+        $periodStart = $from === null ? null : $from.' 00:00:00';
+        $periodEnd = $to === null ? null : Carbon::parse($to)->addDay()->toDateString().' 00:00:00';
         $customerQuery = $this->accessibleCustomers('erp_customers');
         $user = Auth::guard('staff')->user();
         $isManager = CustomerAccess::isManager($user);
         $salesFilter = $this->salesScopeFilter($user, $isManager);
 
-        $periodSalesFilter = static function ($query, string $alias) use ($salesFilter, $from, $to): void {
+        $periodSalesFilter = static function ($query, string $alias) use ($salesFilter, $periodStart, $periodEnd): void {
             if ($salesFilter !== null) {
                 $salesFilter($query, $alias);
             }
-            if ($from !== null && $to !== null) {
-                $query->where("{$alias}.sold_at", '>=', $from.' 00:00:00')
-                    ->where("{$alias}.sold_at", '<', Carbon::parse($to)->addDay()->toDateString().' 00:00:00');
+            if ($periodStart !== null && $periodEnd !== null) {
+                $query->where("{$alias}.sold_at", '>=', $periodStart)
+                    ->where("{$alias}.sold_at", '<', $periodEnd);
             }
         };
 
@@ -380,9 +415,8 @@ final class CrmController
             ? 'mgr'
             : ('u:'.$user->id.':sp:'.($user->salesperson_code ?? '').':doc:'.($user->reservation_doc_types ?? ''));
 
-        // Cache heavy ERP mirror analytics (auto-invalidated on ERP insert/upsert; leads/visits/tasks below stay live)
-        $erpAnalytics = SalesRules::cacheRemember('dash:'.md5($scopeKey.'|'.($from ?? '').'|'.($to ?? '')), 3600, function () use ($customerQuery, $salesFilter, $periodSalesFilter, $isManager, $user, $from, $to): array {
-            $salesSummary = SalesRules::summarizeInvoices($periodSalesFilter);
+        // The chart and customer segmentation are independent of the selected period.
+        $erpOverview = SalesRules::cacheRemember('dash-overview:'.md5($scopeKey), 3600, function () use ($customerQuery, $salesFilter): array {
             $monthlyChart = SalesRules::monthlySalesSeries($salesFilter);
 
             $custCounts = (clone $customerQuery)->selectRaw("
@@ -392,13 +426,15 @@ final class CrmController
             $totalCustomers = (int) ($custCounts->total_customers ?? 0);
             $activeCustomers = (int) ($custCounts->active_customers ?? 0);
 
+            $purchasingSub = DB::table('erp_sales_invoices as inv')
+                ->select('inv.source_system', 'inv.erp_customer_code')
+                ->distinct();
+            SalesRules::applyActualSalesScope($purchasingSub, 'inv');
+
             $purchasingCustomers = (clone $customerQuery)
-                ->whereExists(function ($sub): void {
-                    $sub->select(DB::raw(1))
-                        ->from('erp_sales_invoices as inv')
-                        ->whereColumn('inv.source_system', 'erp_customers.source_system')
-                        ->whereColumn('inv.erp_customer_code', 'erp_customers.erp_customer_code');
-                    SalesRules::applyActualSalesScope($sub, 'inv');
+                ->joinSub($purchasingSub, 'pinv', static function ($join): void {
+                    $join->on('pinv.source_system', '=', 'erp_customers.source_system')
+                        ->on('pinv.erp_customer_code', '=', 'erp_customers.erp_customer_code');
                 })
                 ->count();
             $topProvinces = (clone $customerQuery)
@@ -410,12 +446,24 @@ final class CrmController
                 ->map(static fn (object $r): array => (array) $r)
                 ->all();
 
+            return [
+                'monthly_chart' => $monthlyChart,
+                'total_customers' => $totalCustomers,
+                'active_customers' => $activeCustomers,
+                'purchasing_customers' => $purchasingCustomers,
+                'top_provinces' => $topProvinces,
+            ];
+        }, true, 'sales_cust');
+
+        $erpPeriod = SalesRules::cacheRemember('dash-period:'.md5($scopeKey.'|'.($from ?? '').'|'.($to ?? '')), 3600, function () use ($periodSalesFilter, $isManager, $user, $periodStart, $periodEnd): array {
+            $salesSummary = SalesRules::summarizeInvoices($periodSalesFilter);
+
             // Reservation (ใบจอง 207) summary by doc_type using 2-stage GROUP BY (avoids slow COUNT(DISTINCT) sort)
             $resInner = DB::table('erp_sales_invoices as r')
                 ->where('r.dt_properties', 207)
                 ->where('r.status', 'reserved');
-            if ($from !== null && $to !== null) {
-                $resInner->where('r.sold_at', '>=', $from.' 00:00:00')->where('r.sold_at', '<', Carbon::parse($to)->addDay()->toDateString().' 00:00:00');
+            if ($periodStart !== null && $periodEnd !== null) {
+                $resInner->where('r.sold_at', '>=', $periodStart)->where('r.sold_at', '<', $periodEnd);
             }
             if (! $isManager) {
                 $spCode = CustomerAccess::salespersonCode($user);
@@ -477,24 +525,19 @@ final class CrmController
 
             return [
                 'sales_summary' => $salesSummary,
-                'monthly_chart' => $monthlyChart,
-                'total_customers' => $totalCustomers,
-                'active_customers' => $activeCustomers,
-                'purchasing_customers' => $purchasingCustomers,
-                'top_provinces' => $topProvinces,
                 'reservation_by_doc_type' => $reservationByDocType,
                 'sales_by_salesperson' => $salesBySalesperson,
             ];
-        });
+        }, true, 'invoices');
 
-        $salesSummary = $erpAnalytics['sales_summary'];
-        $monthlyChart = $erpAnalytics['monthly_chart'];
-        $totalCustomers = $erpAnalytics['total_customers'];
-        $activeCustomers = $erpAnalytics['active_customers'];
-        $purchasingCustomers = $erpAnalytics['purchasing_customers'];
-        $topProvinces = $erpAnalytics['top_provinces'];
-        $reservationByDocType = $erpAnalytics['reservation_by_doc_type'];
-        $salesBySalesperson = $erpAnalytics['sales_by_salesperson'];
+        $salesSummary = $erpPeriod['sales_summary'];
+        $monthlyChart = $erpOverview['monthly_chart'];
+        $totalCustomers = $erpOverview['total_customers'];
+        $activeCustomers = $erpOverview['active_customers'];
+        $purchasingCustomers = $erpOverview['purchasing_customers'];
+        $topProvinces = $erpOverview['top_provinces'];
+        $reservationByDocType = $erpPeriod['reservation_by_doc_type'];
+        $salesBySalesperson = $erpPeriod['sales_by_salesperson'];
 
         // Acquisition KPIs (strictly scoped for sales rep vs manager/admin)
         $leadBase = DB::table('crm_leads as l');
@@ -506,15 +549,20 @@ final class CrmController
         $weekStart = now()->startOfWeek();
         $monthStart = now()->startOfMonth();
 
-        $totalLeads = (clone $leadBase)->count();
-        $periodLeads = (clone $leadBase)->when($from && $to, fn ($q) => $q->where('l.created_at', '>=', $from.' 00:00:00')->where('l.created_at', '<', Carbon::parse($to)->addDay()->toDateString().' 00:00:00'))->count();
-        $leadsToday = (clone $leadBase)->where('l.created_at', '>=', $todayStart)->count();
-        $leadsThisWeek = (clone $leadBase)->where('l.created_at', '>=', $weekStart)->count();
-        $leadsThisMonth = (clone $leadBase)->where('l.created_at', '>=', $monthStart)->count();
-        $pendingApproval = (clone $leadBase)->where('l.approval_status', 'pending')->count();
-        $approvedLeads = (clone $leadBase)->where('l.approval_status', 'approved')->count();
-        $minimalDrafts = (clone $leadBase)->where('l.is_minimal_draft', true)->count();
-        $convertedLeads = (clone $leadBase)->whereNotNull('l.converted_erp_customer_id')->count();
+        $leadCounts = (clone $leadBase)
+            ->selectRaw('COUNT(*) as total')
+            ->selectRaw('COUNT(CASE WHEN l.created_at >= ? THEN 1 END) as today', [$todayStart])
+            ->selectRaw('COUNT(CASE WHEN l.created_at >= ? THEN 1 END) as this_week', [$weekStart])
+            ->selectRaw('COUNT(CASE WHEN l.created_at >= ? THEN 1 END) as this_month', [$monthStart])
+            ->selectRaw("COUNT(CASE WHEN l.approval_status = 'pending' THEN 1 END) as pending")
+            ->selectRaw("COUNT(CASE WHEN l.approval_status = 'approved' THEN 1 END) as approved")
+            ->selectRaw('COUNT(CASE WHEN l.is_minimal_draft = ? THEN 1 END) as minimal', [true])
+            ->selectRaw('COUNT(l.converted_erp_customer_id) as converted')
+            ->when($periodStart !== null && $periodEnd !== null, fn ($q) => $q->selectRaw(
+                'COUNT(CASE WHEN l.created_at >= ? AND l.created_at < ? THEN 1 END) as period_count',
+                [$periodStart, $periodEnd]
+            ))
+            ->first();
 
         $convertedWithPurchase = (clone $leadBase)
             ->join('erp_customers as ec', 'ec.id', '=', 'l.converted_erp_customer_id')
@@ -552,16 +600,21 @@ final class CrmController
         if (! $isManager) {
             $visitBase->where('v.staff_user_id', $user->id);
         }
-        $totalVisits = (clone $visitBase)->count();
-        $periodVisits = (clone $visitBase)->when($from && $to, fn ($q) => $q->where('v.visited_at', '>=', $from.' 00:00:00')->where('v.visited_at', '<', Carbon::parse($to)->addDay()->toDateString().' 00:00:00'))->count();
-        $visitsThisMonth = (clone $visitBase)->where('v.visited_at', '>=', $monthStart)->count();
+        $visitCounts = $visitBase->selectRaw('COUNT(*) as total')
+            ->selectRaw('COUNT(CASE WHEN v.visited_at >= ? THEN 1 END) as this_month', [$monthStart])
+            ->when($periodStart !== null && $periodEnd !== null, fn ($q) => $q->selectRaw(
+                'COUNT(CASE WHEN v.visited_at >= ? AND v.visited_at < ? THEN 1 END) as period_count',
+                [$periodStart, $periodEnd]
+            ))
+            ->first();
 
         $taskBase = DB::table('crm_follow_up_tasks');
         if (! $isManager) {
             $taskBase->where('assigned_to', $user->id);
         }
-        $openTasks = (clone $taskBase)->where('status', '!=', 'done')->count();
-        $completedTasks = (clone $taskBase)->where('status', 'done')->count();
+        $taskCounts = $taskBase->selectRaw("COUNT(CASE WHEN status <> 'done' THEN 1 END) as open_count")
+            ->selectRaw("COUNT(CASE WHEN status = 'done' THEN 1 END) as completed_count")
+            ->first();
 
         $recentVisits = DB::table('crm_customer_visits as v')
             ->leftJoin('staff_users as s', 's.id', '=', 'v.staff_user_id')
@@ -602,23 +655,23 @@ final class CrmController
                 'top_provinces' => $topProvinces,
             ],
             'visit_performance' => [
-                'total_visits' => $totalVisits,
-                'period_visits' => $periodVisits,
-                'visits_this_month' => $visitsThisMonth,
-                'open_tasks' => $openTasks,
-                'completed_tasks' => $completedTasks,
+                'total_visits' => (int) $visitCounts->total,
+                'period_visits' => (int) ($visitCounts->period_count ?? $visitCounts->total),
+                'visits_this_month' => (int) $visitCounts->this_month,
+                'open_tasks' => (int) $taskCounts->open_count,
+                'completed_tasks' => (int) $taskCounts->completed_count,
             ],
             'recent_activities' => $recentVisits,
             'acquisition' => [
-                'total_leads' => $totalLeads,
-                'period_leads' => $periodLeads,
-                'leads_today' => $leadsToday,
-                'leads_this_week' => $leadsThisWeek,
-                'leads_this_month' => $leadsThisMonth,
-                'pending_approval' => $pendingApproval,
-                'approved_leads' => $approvedLeads,
-                'minimal_drafts' => $minimalDrafts,
-                'converted_leads' => $convertedLeads,
+                'total_leads' => (int) $leadCounts->total,
+                'period_leads' => (int) ($leadCounts->period_count ?? $leadCounts->total),
+                'leads_today' => (int) $leadCounts->today,
+                'leads_this_week' => (int) $leadCounts->this_week,
+                'leads_this_month' => (int) $leadCounts->this_month,
+                'pending_approval' => (int) $leadCounts->pending,
+                'approved_leads' => (int) $leadCounts->approved,
+                'minimal_drafts' => (int) $leadCounts->minimal,
+                'converted_leads' => (int) $leadCounts->converted,
                 'converted_with_purchase' => $convertedWithPurchase,
                 'by_stage' => $byStage,
                 'by_staff' => $byStaff,
@@ -901,7 +954,7 @@ final class CrmController
                 'amount_basis' => $bySize ? 'ERP invoice items before VAT, filtered by size.' : 'ERP invoice totals before VAT, after returns, from 1 January 2026.',
                 'reconciliation_status' => 'pending_live_bplus_comparison',
             ];
-        });
+        }, true, $bySize ? 'all' : 'sales_cust');
 
         return response()->json($payload);
     }
@@ -991,7 +1044,9 @@ final class CrmController
                     'by_doc_type' => $byDocType,
                     'excluded_categories' => $excludedByCat,
                 ];
-            }
+            },
+            true,
+            'invoices'
         );
 
         $byDocType = $report['by_doc_type'];
@@ -1543,7 +1598,7 @@ final class CrmController
         $user = Auth::guard('staff')->user();
         abort_unless(CustomerAccess::isManager($user), 403, 'Admin or manager role required');
 
-        $autoSyncStats = SalesRules::cacheRemember('settings_auto_sync_staff', 3600, static fn (): array => CustomerAccess::syncStaffFromErp());
+        $autoSyncStats = SalesRules::cacheRemember('settings_auto_sync_staff', 3600, static fn (): array => CustomerAccess::syncStaffFromErp(), true, 'customers');
 
         $staff = DB::table('staff_users')
             ->select('id', 'name', 'email', 'role', 'salesperson_code', 'reservation_doc_types', 'can_manage_product_images', 'is_active', 'must_change_password', 'created_at')
@@ -1591,7 +1646,7 @@ final class CrmController
                 ->get()
                 ->map(static fn (object $r): array => (array) $r)
                 ->all();
-        });
+        }, true, 'invoices');
 
         $auditLogs = DB::table('crm_audit_logs as a')
             ->leftJoin('staff_users as s', 's.id', '=', 'a.actor_staff_id')
@@ -1819,6 +1874,7 @@ final class CrmController
     {
         $user = Auth::guard('staff')->user();
         $isManager = CustomerAccess::isManager($user);
+        $summaryOnly = $request->boolean('summary_only');
 
         $monthParam = trim((string) $request->query('month', now()->format('Y-m')));
         if (! preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $monthParam)) {
@@ -1859,7 +1915,7 @@ final class CrmController
             ->keyBy('salesperson_code');
 
         // Pre-aggregate reservation totals by salesperson_code (AROE_SLMN) so shared delivery doc_types never double-count
-        $resBySp = DB::table('erp_sales_invoices as r')
+        $resBySp = $summaryOnly ? collect() : DB::table('erp_sales_invoices as r')
             ->where('r.dt_properties', 207)
             ->where('r.status', 'reserved')
             ->where('r.sold_at', '>=', $periodStart.' 00:00:00')
@@ -1875,7 +1931,7 @@ final class CrmController
             ->keyBy('salesperson_code');
 
         // Pre-aggregate visits per staff user
-        $visitsByStaff = DB::table('crm_customer_visits')
+        $visitsByStaff = $summaryOnly ? collect() : DB::table('crm_customer_visits')
             ->groupBy('staff_user_id')
             ->select(
                 'staff_user_id',
@@ -1913,14 +1969,22 @@ final class CrmController
             $targetVisits = $tRow ? (int) $tRow->target_visits : 0;
 
             $spCode = CustomerAccess::salespersonCode($staff);
-            $docTypes = CustomerAccess::reservationDocTypes($staff);
-
             $actualSales = 0.0;
             $invoiceCount = 0;
             if ($spCode !== null && $salesBySp->has($spCode)) {
                 $spAgg = $salesBySp->get($spCode);
                 $actualSales = (float) $spAgg->net_sales;
                 $invoiceCount = (int) $spAgg->invoice_count;
+            }
+
+            if ($hasTarget) {
+                $configuredStaffCount++;
+                $configuredActualSales += $actualSales;
+            }
+            $totalTargetAmount += $targetAmount;
+            $totalActualSales += $actualSales;
+            if ($summaryOnly) {
+                continue;
             }
 
             $reservationAmount = 0.0;
@@ -1940,12 +2004,6 @@ final class CrmController
             $dailyActualAvg = $daysElapsed > 0 ? round($actualSales / $daysElapsed, 2) : 0.0;
             $dailyTargetAvg = $targetAmount > 0 && $daysInMonth > 0 ? round($targetAmount / $daysInMonth, 2) : 0.0;
 
-            if ($hasTarget) {
-                $configuredStaffCount++;
-                $configuredActualSales += $actualSales;
-            }
-            $totalTargetAmount += $targetAmount;
-            $totalActualSales += $actualSales;
             $totalTargetVisits += $targetVisits;
             $totalActualVisits += $monthVisits;
 
@@ -1953,7 +2011,7 @@ final class CrmController
                 'staff_user_id' => (int) $staff->id,
                 'staff_name' => $staff->name,
                 'salesperson_code' => $spCode,
-                'reservation_doc_types' => $docTypes,
+                'reservation_doc_types' => CustomerAccess::reservationDocTypes($staff),
                 'target_id' => $tRow ? (int) $tRow->id : null,
                 'is_custom_target' => $hasTarget,
                 'target_amount' => $targetAmount,
@@ -1971,6 +2029,11 @@ final class CrmController
             ];
         }
 
+        $overallSalesPct = $totalTargetAmount > 0 ? round(($configuredActualSales / $totalTargetAmount) * 100, 1) : null;
+        if ($summaryOnly) {
+            return response()->json(['summary' => ['overall_sales_pct' => $overallSalesPct]]);
+        }
+
         return response()->json([
             'month' => $monthParam,
             'period_start' => $periodStart,
@@ -1983,7 +2046,7 @@ final class CrmController
                 'total_target_amount' => round($totalTargetAmount, 2),
                 'total_actual_sales' => round($totalActualSales, 2),
                 'configured_actual_sales' => round($configuredActualSales, 2),
-                'overall_sales_pct' => $totalTargetAmount > 0 ? round(($configuredActualSales / $totalTargetAmount) * 100, 1) : null,
+                'overall_sales_pct' => $overallSalesPct,
                 'total_target_visits' => $totalTargetVisits,
                 'total_actual_visits' => $totalActualVisits,
                 'overall_visit_pct' => $totalTargetVisits > 0 ? round(($totalActualVisits / $totalTargetVisits) * 100, 1) : null,
@@ -2062,6 +2125,7 @@ final class CrmController
     public function inactiveCustomers(Request $request): JsonResponse
     {
         $daysThreshold = max(7, min(365, (int) $request->query('days', 30)));
+        $limit = max(1, min(150, (int) $request->query('limit', 150)));
         $mode = trim((string) $request->query('mode', 'all_alerts')); // all_alerts | unvisited | inactive | no_pin
         $search = trim((string) $request->query('q', ''));
         $user = Auth::guard('staff')->user();
@@ -2119,7 +2183,11 @@ final class CrmController
                         ->on('inv_agg.erp_customer_code', '=', 'c.erp_customer_code');
                 })
                 ->leftJoinSub($visitAgg, 'v_agg', 'v_agg.erp_customer_id', '=', 'c.id')
-                ->leftJoin('crm_customer_locations as loc', 'loc.erp_customer_id', '=', 'c.id');
+                ->leftJoin('crm_customer_locations as loc', 'loc.erp_customer_id', '=', 'c.id')
+                ->leftJoin('crm_customer_masters as m', function ($join): void {
+                    $join->on('m.erp_customer_id', '=', 'c.id')
+                        ->whereNull('m.merged_into_customer_master_id');
+                });
 
             if ($search !== '') {
                 $likeOp = SalesRules::likeOperator();
@@ -2153,6 +2221,7 @@ final class CrmController
             $rows = $baseQuery
                 ->select(
                     'c.id',
+                    'm.id as customer_master_id',
                     'c.erp_customer_code',
                     'c.customer_name',
                     'c.phone',
@@ -2169,6 +2238,7 @@ final class CrmController
                     'loc.longitude'
                 )
                 ->orderByDesc(DB::raw('COALESCE(inv_agg.actual_before_vat, 0)'))
+                ->orderBy('c.id')
                 ->limit(150)
                 ->get()
                 ->map(function ($row) use ($referenceDate) {
@@ -2176,6 +2246,7 @@ final class CrmController
                     if ($row->last_purchase_at) {
                         $daysSincePurchase = max(0, (int) Carbon::parse($row->last_purchase_at)->diffInDays($referenceDate));
                     }
+                    $row->customer_master_id = $row->customer_master_id !== null ? (int) $row->customer_master_id : null;
                     $row->days_since_purchase = $daysSincePurchase;
                     $row->has_pin = $row->latitude !== null && $row->longitude !== null;
 
@@ -2197,8 +2268,10 @@ final class CrmController
         };
 
         $payload = $search === ''
-            ? SalesRules::cacheRemember('inactive:'.md5($scopeKey."|{$daysThreshold}|{$mode}"), 3600, $compute)
+            ? SalesRules::cacheRemember('inactive_v2:'.md5($scopeKey."|{$daysThreshold}|{$mode}"), 3600, $compute, true, 'sales_cust')
             : $compute();
+
+        $payload['rows'] = array_slice($payload['rows'], 0, $limit);
 
         return response()->json($payload);
     }
@@ -2216,6 +2289,17 @@ final class CrmController
         abort_unless($this->canManageProductImages($user), 403, 'เฉพาะแอดมินหรือผู้ที่แอดมินมอบหมายเท่านั้นที่จัดการรูปสินค้าได้');
 
         return $user;
+    }
+
+    public function productGallery(string $erpProductCode): JsonResponse
+    {
+        $product = DB::table('erp_products')
+            ->where('source_system', 'BPLUS')
+            ->where('erp_product_code', $erpProductCode)
+            ->first(['id', 'image_url']);
+        abort_unless($product, 404, 'ไม่พบสินค้า');
+
+        return response()->json(['ok' => true, ...$this->productGalleryPayload($product)]);
     }
 
     public function uploadProductImages(Request $request, string $erpProductCode): JsonResponse
@@ -2239,7 +2323,7 @@ final class CrmController
                 $currentCount = DB::table('erp_product_images')->where('erp_product_id', $lockedProduct->id)->count();
                 $currentCount += trim((string) ($lockedProduct->image_url ?? '')) !== '' ? 1 : 0;
                 if ($currentCount + count($validated['images']) > 6) {
-                    throw \Illuminate\Validation\ValidationException::withMessages([
+                    throw ValidationException::withMessages([
                         'images' => ['สินค้าหนึ่งรายการมีรูปได้ไม่เกิน 6 รูป ขณะนี้มี '.(int) $currentCount.' รูป'],
                     ]);
                 }
@@ -2268,7 +2352,7 @@ final class CrmController
             throw $error;
         }
 
-        SalesRules::invalidateCache();
+        SalesRules::invalidateCache('products');
 
         return response()->json(['ok' => true, ...$images], 201);
     }
@@ -2292,12 +2376,9 @@ final class CrmController
         $image = DB::table('erp_product_images')->where('id', $imageId)->where('erp_product_id', $product->id)->first(['id', 'image_url']);
         abort_unless($image, 404, 'ไม่พบรูปสินค้านี้');
         DB::table('erp_product_images')->where('id', $imageId)->delete();
-        $path = $this->localProductImagePath((string) $image->image_url);
-        if ($path) {
-            Storage::disk('public')->delete($path);
-        }
+        $this->deleteStoredProductImageIfUnused((string) $image->image_url);
 
-        SalesRules::invalidateCache();
+        SalesRules::invalidateCache('products');
 
         return response()->json(['ok' => true, ...$this->productGalleryPayload($product)]);
     }
@@ -2309,14 +2390,41 @@ final class CrmController
         abort_unless($product, 404, 'ไม่พบสินค้า');
 
         DB::table('erp_products')->where('id', $product->id)->update(['image_url' => null, 'updated_at' => now()]);
-        $path = $this->localProductImagePath((string) ($product->image_url ?? ''));
-        if ($path) {
-            Storage::disk('public')->delete($path);
-        }
+        $this->deleteStoredProductImageIfUnused((string) ($product->image_url ?? ''));
 
-        SalesRules::invalidateCache();
+        SalesRules::invalidateCache('products');
 
         return response()->json(['ok' => true, ...$this->productGalleryPayload((object) ['id' => $product->id, 'image_url' => null])]);
+    }
+
+    private function deleteStoredProductImageIfUnused(string $rawUrl): void
+    {
+        $path = $this->localProductImagePath($rawUrl);
+        if (! $path) {
+            return;
+        }
+
+        $storageSuffix = '/storage/'.$path;
+        $likeOp = SalesRules::likeOperator();
+
+        foreach (['erp_products', 'erp_product_images'] as $table) {
+            $candidates = DB::table($table)
+                ->whereNotNull('image_url')
+                ->where(function ($q) use ($storageSuffix, $likeOp): void {
+                    $q->where('image_url', $storageSuffix)
+                        ->orWhere('image_url', $likeOp, '%'.$storageSuffix.'%');
+                })
+                ->pluck('image_url');
+
+            foreach ($candidates as $candidateUrl) {
+                $candidatePath = $this->localProductImagePath((string) $candidateUrl);
+                if ($candidatePath !== null && strcasecmp($candidatePath, $path) === 0) {
+                    return;
+                }
+            }
+        }
+
+        Storage::disk('public')->delete($path);
     }
 
     private function productGalleryPayload(object $product): array
@@ -2355,7 +2463,8 @@ final class CrmController
         }
         abort_unless(is_file($file), 404);
 
-        return response()->file($file, ['Cache-Control' => 'private, no-cache', 'X-Content-Type-Options' => 'nosniff']);
+        // URLs include a content-derived ?v= hash; setPrivate() prevents BinaryFileResponse from forcing Cache-Control: public.
+        return response()->file($file, ['X-Content-Type-Options' => 'nosniff'])->setPrivate()->setMaxAge(86400);
     }
 
     private function localProductImagePath(string $url): ?string
@@ -2390,7 +2499,7 @@ final class CrmController
         $page = max(1, (int) ($data['page'] ?? 1));
         $perPage = max(10, min(500, (int) ($data['per_page'] ?? 50)));
 
-        $base = SalesRules::cacheRemember('product_catalog_base_v2', 600, function (): ?array {
+        $base = SalesRules::cacheRemember('product_catalog_base_v4', 600, function (): ?array {
             $snapshot = DB::table('erp_price_snapshots')
                 ->where('source_system', 'BPLUS')
                 ->where('price_book_code', '0')
@@ -2402,12 +2511,19 @@ final class CrmController
 
             $imageMap = [];
             $imageProductCodesById = [];
+            $productCategoryMap = [];
             $imageProducts = DB::table('erp_products')
                 ->where('source_system', 'BPLUS')
-                ->get(['id', 'erp_product_code', 'image_url']);
+                ->get(['id', 'erp_product_code', 'image_url', 'category_code', 'category_name']);
             foreach ($imageProducts as $product) {
                 $imageMap[$product->erp_product_code] = [];
                 $imageProductCodesById[$product->id] = $product->erp_product_code;
+                $catCode = trim((string) ($product->category_code ?? ''));
+                $catName = trim((string) ($product->category_name ?? ''));
+                $productCategoryMap[$product->erp_product_code] = [
+                    'category_code' => $catCode !== '' ? $catCode : null,
+                    'category_name' => $catName !== '' ? $catName : null,
+                ];
                 if (trim((string) ($product->image_url ?? '')) !== '') {
                     $url = $this->productImageUrl((int) $product->id, (string) $product->image_url);
                     if ($url) {
@@ -2444,11 +2560,13 @@ final class CrmController
             $categoryCounts = [];
             foreach ($allRows as $r) {
                 $sku = (string) $r->erp_product_code;
-                $cat = trim((string) ($r->category_name ?? '')) ?: 'ไม่ระบุหมวดหมู่';
+                $prodCategory = $productCategoryMap[$sku] ?? null;
+                $cat = trim((string) ($r->category_name ?? '')) ?: ($prodCategory['category_name'] ?? 'ไม่ระบุหมวดหมู่');
                 if (! isset($groupedMap[$sku])) {
                     $groupedMap[$sku] = [
                         'erp_product_code' => $sku,
                         'product_name' => (string) $r->product_name,
+                        'category_code' => $prodCategory['category_code'] ?? null,
                         'category_name' => $cat,
                         'raw_units' => [],
                     ];
@@ -2523,13 +2641,24 @@ final class CrmController
                 }
 
                 $gallery = $imageMap[$item['erp_product_code']] ?? [];
+                $cover = $gallery[0] ?? null;
+                $fallbackCover = ProductCoverCatalog::resolveUrl(
+                    $item['category_code'],
+                    $item['category_name'],
+                    $item['product_name']
+                );
                 $allGrouped[] = [
                     'erp_product_code' => $item['erp_product_code'],
                     'product_name' => $item['product_name'],
+                    'category_code' => $item['category_code'],
                     'category_name' => $item['category_name'],
-                    'image_url' => $gallery[0]['url'] ?? null,
-                    'images' => $gallery,
+                    'image_url' => $cover['url'] ?? null,
+                    // Catalog list returns only the cover photo; remaining album photos load on demand when the gallery opens.
+                    'images' => $cover ? [$cover] : [],
                     'image_count' => count($gallery),
+                    'has_real_image' => $cover !== null,
+                    'fallback_image_url' => $fallbackCover['url'],
+                    'fallback_label' => $fallbackCover['label'],
                     'unit_summary' => implode(' / ', $unitNames),
                     'small_unit' => $smallUnit,
                     'large_unit' => $largeUnit,
@@ -2568,21 +2697,39 @@ final class CrmController
                 'price_synced_at' => Carbon::parse($snapshot->synced_at)->toIso8601String(),
                 'snapshot_count' => $snapshot->row_count,
             ];
-        }, allowStale: false);
+        }, allowStale: false, scope: 'products');
 
         if ($base !== null) {
-            // Apply category & search filter on cached grouped active SKUs
+            // Apply category & search filter on cached grouped active SKUs, ranking exact SKU/barcode and prefix hits first.
             $qLower = mb_strtolower($search, 'UTF-8');
-            $filtered = array_values(array_filter($base['all_grouped'], static function (array $item) use ($category, $qLower): bool {
-                if ($category !== '' && $item['category_name'] !== $category) {
-                    return false;
+            if ($qLower === '') {
+                $filtered = $category === ''
+                    ? $base['all_grouped']
+                    : array_values(array_filter(
+                        $base['all_grouped'],
+                        static fn (array $item): bool => $item['category_name'] === $category
+                    ));
+            } else {
+                $tiers = [0 => [], 1 => [], 2 => []];
+                foreach ($base['all_grouped'] as $item) {
+                    if ($category !== '' && $item['category_name'] !== $category) {
+                        continue;
+                    }
+                    if (mb_strpos($item['search_blob'], $qLower, 0, 'UTF-8') === false) {
+                        continue;
+                    }
+                    $codeLower = mb_strtolower(trim((string) $item['erp_product_code']), 'UTF-8');
+                    $nameLower = mb_strtolower(trim((string) $item['product_name']), 'UTF-8');
+                    $tier = 2;
+                    if ($codeLower === $qLower || self::itemHasExactBarcode($item, $qLower)) {
+                        $tier = 0;
+                    } elseif (str_starts_with($nameLower, $qLower) || str_starts_with($codeLower, $qLower)) {
+                        $tier = 1;
+                    }
+                    $tiers[$tier][] = $item;
                 }
-                if ($qLower !== '' && mb_strpos($item['search_blob'], $qLower, 0, 'UTF-8') === false) {
-                    return false;
-                }
-
-                return true;
-            }));
+                $filtered = [...$tiers[0], ...$tiers[1], ...$tiers[2]];
+            }
 
             $totalMatched = count($filtered);
             $lastPage = max(1, (int) ceil($totalMatched / $perPage));
@@ -2666,6 +2813,24 @@ final class CrmController
         ]);
     }
 
+    private static function itemHasExactBarcode(array $item, string $qLower): bool
+    {
+        $units = array_filter([
+            $item['small_unit'] ?? null,
+            ...($item['extra_units'] ?? []),
+            $item['large_unit'] ?? null,
+        ]);
+        foreach ($units as $u) {
+            foreach ($u['goods_codes'] ?? [] as $gc) {
+                if (mb_strtolower(trim((string) $gc), 'UTF-8') === $qLower) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     public function products(Request $request): JsonResponse
     {
         $search = trim((string) $request->query('q', ''));
@@ -2688,13 +2853,26 @@ final class CrmController
             });
         }
 
-        $items = $q->select('p.id', 'p.erp_product_code', 'p.product_name', 'p.unit', 'p.category_code', 'p.category_name')
+        $items = $q->select('p.id', 'p.erp_product_code', 'p.product_name', 'p.unit', 'p.category_code', 'p.category_name', 'p.image_url')
             ->orderBy('p.erp_product_code')
             ->get()
-            ->map(static function (object $product) use ($priceMap): object {
+            ->map(function (object $product) use ($priceMap): object {
                 $price = $priceMap[$product->erp_product_code] ?? null;
                 $product->unit = ($product->unit ?? '') !== '' ? $product->unit : (($price['unit'] ?? '') !== '' ? $price['unit'] : 'ชิ้น');
                 $product->default_price = $price['price'] ?? 0;
+
+                $storedImage = trim((string) ($product->image_url ?? ''));
+                $realImageUrl = $storedImage !== '' ? $this->productImageUrl((int) $product->id, $storedImage) : null;
+                $fallbackCover = ProductCoverCatalog::resolveUrl(
+                    $product->category_code !== null ? (string) $product->category_code : null,
+                    $product->category_name !== null ? (string) $product->category_name : null,
+                    (string) $product->product_name
+                );
+
+                $product->image_url = $realImageUrl;
+                $product->has_real_image = $realImageUrl !== null;
+                $product->fallback_image_url = $fallbackCover['url'];
+                $product->fallback_label = $fallbackCover['label'];
 
                 return $product;
             })
@@ -2721,6 +2899,6 @@ final class CrmController
             ->mapWithKeys(static fn (object $row): array => [
                 (string) $row->erp_product_code => ['price' => (float) $row->default_price, 'unit' => (string) ($row->last_unit_name ?? '')],
             ])
-            ->all());
+            ->all(), true, 'invoices');
     }
 }

@@ -125,6 +125,7 @@ Route::prefix('api/crm')->group(function () {
         Route::get('/product-images/{productId}/{imageId?}', [CrmController::class, 'productImage'])->whereNumber(['productId', 'imageId'])->name('crm.product-image');
         Route::post('/products/{erpProductCode}/image', [CrmController::class, 'uploadProductImage'])->where('erpProductCode', '.*');
         Route::delete('/products/{erpProductCode}/image', [CrmController::class, 'deleteProductImage'])->where('erpProductCode', '.*');
+        Route::get('/products/{erpProductCode}/images', [CrmController::class, 'productGallery'])->where('erpProductCode', '.*');
         Route::post('/products/{erpProductCode}/images', [CrmController::class, 'uploadProductImages'])->where('erpProductCode', '.*')->middleware('throttle:30,1');
         Route::delete('/products/{erpProductCode}/images/{imageId}', [CrmController::class, 'deleteProductGalleryImage'])->where(['erpProductCode' => '.*', 'imageId' => '[0-9]+']);
         Route::post('/field-visits', [FieldController::class, 'storeFieldVisit']);
