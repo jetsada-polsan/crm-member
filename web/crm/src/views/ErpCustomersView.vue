@@ -1,23 +1,22 @@
 <template>
-  <div>
-    <PageHeader title="ลูกค้าใน ERP" subtitle="ข้อมูลลูกค้าและยอดขายจาก Bplus (ดูได้อย่างเดียว ถ้าจะแก้ต้องแก้ใน Bplus)">
-      <template v-if="isManager" #secondary>
-        <RouterLink to="/sync" class="btn light">🔄 สถานะดึงข้อมูล ERP</RouterLink>
+  <div class="customer-document">
+    <DocumentHeading title="ทะเบียนลูกหนี้ ERP" english-title="Bplus Customer Register">
+      <template #actions>
+        <RouterLink v-if="isManager" to="/sync" class="btn">สถานะดึงข้อมูล ERP</RouterLink>
+        <button type="button" class="btn primary" :disabled="isFetching" @click="refetch">รีเฟรช</button>
       </template>
-      <template #primary>
-        <button type="button" class="btn primary" @click="refetch">⟳ รีเฟรช</button>
-      </template>
-    </PageHeader>
+    </DocumentHeading>
 
-    <div class="notice">
-      โหมด Read-Only ERP Mirror: รายชื่อลูกค้า รหัส AR และยอดขายมาจากฐานข้อมูล Bplus เท่านั้น หากต้องการเก็บข้อมูลภาคสนามเพิ่มให้เปิดผ่าน
-      CRM Lead หรือบันทึกเข้าพบ
-    </div>
-
-    <div class="card panel-pad" style="margin-bottom: 16px">
+    <div class="card panel-pad customer-document-panel" style="margin-bottom: 16px">
       <div class="head-filter" style="margin-bottom: 0">
         <div class="search-input-wrap">
-          <input v-model="searchRaw" type="search" placeholder="ค้นหารหัสลูกค้า ERP (AR...), ชื่อร้าน, จังหวัด, เบอร์โทร..." />
+          <input
+            v-model="searchRaw"
+            type="search"
+            aria-label="ค้นหาลูกหนี้ Bplus"
+            placeholder="รหัสลูกหนี้ ชื่อร้าน จังหวัด หรือเบอร์โทร"
+            @keydown.enter="applySearch"
+          />
           <button
             v-if="searchRaw"
             type="button"
@@ -32,12 +31,12 @@
             ✕
           </button>
         </div>
-        <select v-model="erpStatus" @change="page = 1">
+        <select v-model="erpStatus" aria-label="กรองตามประวัติซื้อ" @change="page = 1">
           <option value="all">ลูกค้า ERP ทั้งหมด</option>
           <option value="purchasing">มีบิลซื้อแล้ว</option>
           <option value="no_purchase">ยังไม่เคยเปิดบิล</option>
         </select>
-        <select v-model.number="perPage" @change="page = 1">
+        <select v-model.number="perPage" aria-label="จำนวนรายการต่อหน้า" @change="page = 1">
           <option :value="15">15 / หน้า</option>
           <option :value="25">25 / หน้า</option>
           <option :value="50">50 / หน้า</option>
@@ -46,14 +45,18 @@
     </div>
 
     <SkeletonBlock v-if="isLoading && !rows.length" variant="table" :rows="7" />
-    <div v-else-if="isError" class="error">{{ error?.message || 'โหลดข้อมูลลูกค้า ERP ไม่สำเร็จ' }}</div>
+    <div v-else-if="isError" class="error" role="alert">
+      โหลดทะเบียนลูกหนี้ Bplus ไม่สำเร็จ
+      <button type="button" class="btn" :disabled="isFetching" @click="refetch">ลองอีกครั้ง</button>
+    </div>
 
-    <div v-else class="card">
+    <div v-else class="card customer-document-panel" :aria-busy="isFetching">
+      <p v-if="isPlaceholderData" class="small muted panel-pad" role="status">กำลังโหลดตามตัวกรอง…</p>
       <div class="table-wrap desktop-table-only">
         <table class="table">
           <thead>
             <tr>
-              <th>รหัส ERP</th>
+              <th>รหัสลูกหนี้ Bplus</th>
               <th>ชื่อร้านค้าใน Bplus</th>
               <th>จังหวัด / เบอร์โทร</th>
               <th>พนักงานขาย</th>
@@ -65,7 +68,7 @@
           <tbody>
             <tr v-for="c in rows" :key="c.id" style="cursor: pointer" @click="openDetailDrawer('erp', c.id)">
               <td>
-                <span class="tag gray">{{ c.erp_customer_code }}</span>
+                <b class="customer-account-code">{{ c.erp_customer_code }}</b>
               </td>
               <td>
                 <b>{{ c.customer_name }}</b>
@@ -98,7 +101,7 @@
         <div v-for="c in rows" :key="`erp-m-${c.id}`" class="card mob-card" @click="openDetailDrawer('erp', c.id)">
           <div class="row-between-start">
             <strong style="min-width: 0; flex: 1 1 170px">{{ c.customer_name }}</strong>
-            <span class="tag gray">{{ c.erp_customer_code }}</span>
+            <b class="customer-account-code">{{ c.erp_customer_code }}</b>
           </div>
           <div class="small muted mt-sm">
             {{ c.province || '—' }} · โทร {{ c.phone || '—' }} · {{ fmt(c.sale_invoice_count) }} บิลขายจริง
@@ -122,8 +125,8 @@
           {{ meta.last_page }})</span
         >
         <div class="pager-btns">
-          <button type="button" class="btn" :disabled="page <= 1" @click="page--">← ก่อนหน้า</button>
-          <button type="button" class="btn" :disabled="page >= meta.last_page" @click="page++">ถัดไป →</button>
+          <button type="button" class="btn" :disabled="isPlaceholderData || meta.current_page <= 1" @click="page = meta.current_page - 1">← ก่อนหน้า</button>
+          <button type="button" class="btn" :disabled="isPlaceholderData || meta.current_page >= meta.last_page" @click="page = meta.current_page + 1">ถัดไป →</button>
         </div>
       </div>
     </div>
@@ -131,11 +134,12 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
-import PageHeader from '../../../shared/components/PageHeader.vue';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
+import DocumentHeading from '../components/DocumentHeading.vue';
+import '../components/customer-document.css';
 import { crmGet, fmt, isManager, openDetailDrawer, openVisitWizard } from '../composables/useCrmSession.js';
 
 const searchRaw = ref('');
@@ -144,32 +148,32 @@ const erpStatus = ref('all');
 const page = ref(1);
 const perPage = ref(25);
 
-let timer = null;
-watch(searchRaw, (val) => {
-  if (timer) clearTimeout(timer);
-  timer = setTimeout(() => {
-    search.value = val.trim();
-    page.value = 1;
-  }, 300);
-});
-onUnmounted(() => {
-  if (timer) clearTimeout(timer);
+function applySearch(event) {
+  if (event?.isComposing || searchRaw.value.trim() === search.value) return;
+  search.value = searchRaw.value.trim();
+  page.value = 1;
+}
+
+watch(searchRaw, (_value, _previous, onCleanup) => {
+  const timer = setTimeout(applySearch, 300);
+  onCleanup(() => clearTimeout(timer));
 });
 
-const { data, isLoading, isError, error, refetch } = useQuery({
+const { data, isLoading, isFetching, isError, isPlaceholderData, refetch } = useQuery({
   queryKey: computed(() => [
     'crm',
     'erp-customers-page',
     { page: page.value, perPage: perPage.value, search: search.value, erpStatus: erpStatus.value },
   ]),
-  queryFn: ({ signal }) => {
+  queryFn: ({ signal, queryKey: [, , filters] }) => {
     const p = new URLSearchParams({
       paginate: '1',
-      page: String(page.value),
-      per_page: String(perPage.value),
-      status: erpStatus.value,
+      page: String(filters.page),
+      per_page: String(filters.perPage),
+      status: filters.erpStatus,
+      sort: 'code_asc',
     });
-    if (search.value) p.set('q', search.value);
+    if (filters.search) p.set('q', filters.search);
     return crmGet(`/customers?${p.toString()}`, { signal });
   },
   placeholderData: keepPreviousData,

@@ -41,11 +41,16 @@ export const lightboxState = ref({ open: false, items: [], startIndex: 0 });
 export const offlineDrafts = ref([]);
 export const offlineSyncing = ref(false);
 
+const SYSTEM_STAGE_META = {
+  erp_creation_requested: { label: 'ขอเปิดรหัส ERP', tag: 'purple' },
+  erp_match_pending: { label: 'รอจับคู่ ERP', tag: 'purple' },
+};
+
 export const fmt = (n) => Number(n ?? 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
 export const money = (n) =>
   Number(n ?? 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export const stageLabel = (s) => PIPELINE_STAGES.find((x) => x.id === s)?.label || s;
-export const stageTagClass = (s) => PIPELINE_STAGES.find((x) => x.id === s)?.tag || 'blue';
+export const stageLabel = (s) => PIPELINE_STAGES.find((x) => x.id === s)?.label || SYSTEM_STAGE_META[s]?.label || s;
+export const stageTagClass = (s) => PIPELINE_STAGES.find((x) => x.id === s)?.tag || SYSTEM_STAGE_META[s]?.tag || 'blue';
 
 export function crmGet(path, opts) {
   return apiGet('/api/crm' + path, opts);

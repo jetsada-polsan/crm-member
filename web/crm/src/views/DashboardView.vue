@@ -4,6 +4,15 @@
     <!-- MOBILE NATIVE APP HOME SCREEN (<= 800px — Matches Mockup) -->
     <!-- ===================================================== -->
     <div class="mob-only mob-app-shell">
+      <header class="mob-dashboard-head">
+        <div>
+          <h2>งานวันนี้</h2>
+          <p>{{ todayThaiLabel }}</p>
+        </div>
+        <button type="button" class="btn mob-refresh" :disabled="dashFetching" @click="refetchAll">
+          <span aria-hidden="true">⟳</span> รีเฟรช
+        </button>
+      </header>
       <div v-if="offlineDrafts.length" class="notice row-between">
         <span
           >มีข้อมูลเข้าพบค้างส่ง <b>{{ offlineDrafts.length }}</b> รายการ</span
@@ -14,24 +23,32 @@
       </div>
 
       <!-- Native Bank-App Style Hero Card -->
-      <div class="mob-hero-card">
+      <div class="mob-hero-card" :aria-busy="dashFetching">
         <div class="mob-hero-head">
           <span class="mob-hero-kicker">ยอดขายสุทธิก่อน VAT</span>
+          <button type="button" class="mob-range-button" aria-haspopup="dialog" @click="openDateSheet">
+            {{ mobileRangeLabel }} <span aria-hidden="true">▾</span>
+          </button>
+        </div>
+        <div v-if="dashboard" class="mob-hero-amount">
+          ฿{{ fmt(dashboard.sales_kpis?.net_sales_before_vat ?? dashboard.posted_sales_net) }}
+        </div>
+        <p v-else class="mob-sales-status" role="status">
+          {{ dashError ? 'โหลดยอดขายไม่สำเร็จ' : 'กำลังโหลดยอดขาย…' }}
+        </p>
+        <div class="mob-hero-controls">
           <div class="mob-hero-pills" role="group" aria-label="เลือกช่วงเวลาด่วน">
             <button
               v-for="p in MOB_PERIODS"
               :key="p.id"
               type="button"
               :class="['mob-hero-pill', { active: quickPeriodId === p.id }]"
+              :aria-pressed="quickPeriodId === p.id"
               @click="applyQuickPeriod(p.id)"
             >
               {{ p.label }}
             </button>
           </div>
-        </div>
-
-        <div class="mob-hero-amount">
-          ฿{{ fmt(dashboard?.sales_kpis?.net_sales_before_vat ?? dashboard?.posted_sales_net ?? 0) }}
         </div>
 
         <div class="mob-hero-progress">
@@ -47,7 +64,7 @@
           </div>
         </div>
 
-        <div class="mob-hero-stats">
+        <div v-if="dashboard" class="mob-hero-stats">
           <div>
             <small>บิลขาย</small>
             <strong>{{ fmt(dashboard?.posted_invoices) }}</strong>
@@ -90,7 +107,7 @@
       <!-- Due Follow-Ups (iOS Grouped List with circular check button) -->
       <section class="mob-section">
         <div class="app-section-head">
-          <h3>งานต้องติดตามวันนี้</h3>
+          <h3>งานติดตาม</h3>
           <RouterLink to="/followups" class="app-section-link">{{ fmt(dueAndOpenTasks.length) }} งานค้าง ›</RouterLink>
         </div>
         <div class="app-group-list">
@@ -106,7 +123,9 @@
             </div>
             <span :class="['tag', taskDueTagClass(t.due_date)]">{{ taskDueText(t.due_date) }}</span>
           </div>
-          <div v-if="!dueAndOpenTasks.length" class="mob-empty-row">✨ ไม่มีงานติดตามค้างวันนี้</div>
+          <div v-if="!dueAndOpenTasks.length" class="mob-empty-row" role="status">
+            {{ tasksLoading ? 'กำลังโหลดงานติดตาม…' : tasksError ? 'โหลดงานติดตามไม่สำเร็จ' : 'ไม่มีงานติดตามค้าง' }}
+          </div>
         </div>
       </section>
 
@@ -135,14 +154,16 @@
           </button>
         </div>
         <div v-else class="app-group-list">
-          <div class="mob-empty-row">ไม่มีร้านค้างการดูแลในขณะนี้</div>
+          <div class="mob-empty-row" role="status">
+            {{ alertsLoading ? 'กำลังโหลดร้านที่ต้องดูแล…' : alertsError ? 'โหลดรายชื่อร้านไม่สำเร็จ' : 'ไม่มีร้านค้างการดูแลในขณะนี้' }}
+          </div>
         </div>
       </section>
 
       <!-- Today's Route (Compact iOS Grouped List if any) -->
       <section v-if="displayPlans.length" class="mob-section">
         <div class="app-section-head">
-          <h3>แผนเดินรถวันนี้</h3>
+          <h3>แผนออกตลาด</h3>
           <RouterLink to="/plans" class="app-section-link">ดูทั้งหมด ›</RouterLink>
         </div>
         <div class="app-group-list">
@@ -178,6 +199,15 @@
           <span class="app-chevron">›</span>
         </button>
       </div>
+
+      <MobileBottomSheet :open="dateSheetOpen" title="เลือกช่วงยอดขาย" @close="dateSheetOpen = false">
+        <DateRangePicker v-model:from="draftDateFrom" v-model:to="draftDateTo" />
+        <div class="mob-date-actions">
+          <button type="button" class="btn primary" :disabled="!validDraftPeriod" @click="applyDateSheet">
+            ดูยอดขาย
+          </button>
+        </div>
+      </MobileBottomSheet>
 
       <!-- Slide-up Quick Store 360 Sheet (Matches Mockup) -->
       <MobileBottomSheet
@@ -221,12 +251,24 @@
               📸 เช็คอิน
             </button>
             <RouterLink
-              :to="`/customer-360/${selectedQuickStore.id}`"
+              v-if="selectedQuickStore.customer_master_id"
+              :to="`/customer-360/${selectedQuickStore.customer_master_id}`"
               class="btn light"
               @click="selectedQuickStore = null"
             >
               🔍 360°
             </RouterLink>
+            <button
+              v-else
+              type="button"
+              class="btn light"
+              @click="
+                openDetailDrawer('erp', Number(selectedQuickStore.id));
+                selectedQuickStore = null;
+              "
+            >
+              🔍 ดูข้อมูล
+            </button>
           </div>
         </div>
       </MobileBottomSheet>
@@ -702,13 +744,11 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue';
 import { useMutation, useQuery } from '@tanstack/vue-query';
 import { RouterLink } from 'vue-router';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
 import MobileBottomSheet from '../../../shared/components/MobileBottomSheet.vue';
-import CustomerMapBoard from '../components/CustomerMapBoard.vue';
-import SalesTargetAndAlertBoard from '../components/SalesTargetAndAlertBoard.vue';
 import DateRangePicker from '../components/DateRangePicker.vue';
 import { toast } from '../../../shared/composables/useUiStore.js';
 import { visitResultLabel } from '../utils/visitResult.js';
@@ -728,9 +768,20 @@ import {
   syncPendingOfflineDrafts,
 } from '../composables/useCrmSession.js';
 
+const CustomerMapBoard = defineAsyncComponent(() => import('../components/CustomerMapBoard.vue'));
+const SalesTargetAndAlertBoard = defineAsyncComponent(() => import('../components/SalesTargetAndAlertBoard.vue'));
+
 const activeDashTab = ref('overview');
 const selectedQuickStore = ref(null);
 const mobileAnalyticsSheet = ref('');
+const dateSheetOpen = ref(false);
+const draftDateFrom = ref('');
+const draftDateTo = ref('');
+const mobileViewport = window.matchMedia('(max-width: 800px)');
+const isMobileDashboard = ref(mobileViewport.matches);
+const updateDashboardViewport = (event) => { isMobileDashboard.value = event.matches; };
+onMounted(() => mobileViewport.addEventListener('change', updateDashboardViewport));
+onUnmounted(() => mobileViewport.removeEventListener('change', updateDashboardViewport));
 
 const DASH_TABS = [
   { id: 'overview', label: 'ภาพรวม' },
@@ -776,6 +827,28 @@ function applyQuickPeriod(id) {
 }
 
 const validPeriod = computed(() => !!dateFrom.value && !!dateTo.value && dateFrom.value <= dateTo.value);
+const validDraftPeriod = computed(() => !!draftDateFrom.value && !!draftDateTo.value && draftDateFrom.value <= draftDateTo.value);
+
+function openDateSheet() {
+  draftDateFrom.value = dateFrom.value;
+  draftDateTo.value = dateTo.value;
+  dateSheetOpen.value = true;
+}
+
+function applyDateSheet() {
+  if (!validDraftPeriod.value) return;
+  dateFrom.value = draftDateFrom.value;
+  dateTo.value = draftDateTo.value;
+  dateSheetOpen.value = false;
+}
+
+const dateLabel = new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short' });
+const mobileRangeLabel = computed(() => {
+  if (!validPeriod.value) return 'เลือกวันที่';
+  const start = dateLabel.format(new Date(`${dateFrom.value}T00:00:00`));
+  if (dateFrom.value === dateTo.value) return start;
+  return `${start} – ${dateLabel.format(new Date(`${dateTo.value}T00:00:00`))}`;
+});
 const todayThaiLabel = nowDate.toLocaleDateString('th-TH', {
   weekday: 'long',
   day: 'numeric',
@@ -787,7 +860,6 @@ const {
   isLoading: dashLoading,
   isFetching: dashFetching,
   isError: dashError,
-  refetch,
 } = useQuery({
   queryKey: ['crm', 'dashboard', dateFrom, dateTo],
   queryFn: ({ signal }) =>
@@ -796,13 +868,15 @@ const {
 });
 
 const { data: targetsSummary } = useQuery({
-  queryKey: ['crm', 'sales-targets', currentMonth],
-  queryFn: ({ signal }) => crmGet(`/targets?month=${encodeURIComponent(currentMonth)}`, { signal }),
+  queryKey: ['crm', 'sales-targets', currentMonth, 'summary'],
+  queryFn: ({ signal }) => crmGet(`/targets?month=${encodeURIComponent(currentMonth)}&summary_only=1`, { signal }),
+  enabled: isMobileDashboard,
 });
 
-const { data: inactiveAlerts } = useQuery({
-  queryKey: ['crm', 'inactive-customers', 'all_alerts', ''],
-  queryFn: ({ signal }) => crmGet('/inactive-customers?mode=all_alerts&q=', { signal }),
+const { data: inactiveAlerts, isLoading: alertsLoading, isError: alertsError } = useQuery({
+  queryKey: ['crm', 'inactive-customers', 'all_alerts', '', 6],
+  queryFn: ({ signal }) => crmGet('/inactive-customers?mode=all_alerts&limit=6', { signal }),
+  enabled: isMobileDashboard,
 });
 
 const heroTargetPct = computed(() => targetsSummary.value?.summary?.overall_sales_pct ?? null);
@@ -819,7 +893,6 @@ function cleanPhone(raw) {
 const {
   data: plans,
   isLoading: plansLoading,
-  refetch: refetchPlans,
 } = useQuery({
   queryKey: ['crm', 'plans'],
   queryFn: ({ signal }) => crmGet('/plans', { signal }),
@@ -828,15 +901,17 @@ const {
 const {
   data: tasks,
   isLoading: tasksLoading,
-  refetch: refetchTasks,
+  isError: tasksError,
 } = useQuery({
   queryKey: ['crm', 'tasks'],
   queryFn: ({ signal }) => crmGet('/tasks', { signal }),
 });
 
-const { data: masterPreview, refetch: refetchMaster } = useQuery({
-  queryKey: ['crm', 'master', { page: 1, perPage: 10 }],
-  queryFn: ({ signal }) => crmGet('/customer-master?per_page=10&page=1', { signal }),
+const needsCustomerPreview = computed(() => !isMobileDashboard.value && activeDashTab.value === 'breakdown');
+const { data: masterPreview } = useQuery({
+  queryKey: ['crm', 'master', { page: 1, perPage: 6 }],
+  queryFn: ({ signal }) => crmGet('/customer-master?per_page=6&page=1', { signal }),
+  enabled: needsCustomerPreview,
 });
 
 const todayPlans = computed(() => (plans.value || []).filter((p) => p.visit_date === todayIso));
@@ -987,11 +1062,7 @@ function salespersonBarPct(amount) {
 }
 
 function refetchAll() {
-  invalidateCrmData();
-  refetch();
-  refetchPlans();
-  refetchTasks();
-  refetchMaster();
+  invalidateCrmData(['dashboard', 'plans', 'tasks', 'sales-targets', 'inactive-customers', 'master']);
 }
 </script>
 
@@ -1016,12 +1087,24 @@ function refetchAll() {
   box-shadow: 0 14px 32px rgba(2, 132, 199, 0.28);
 }
 
+.mob-dashboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mob-dashboard-head h2 { margin: 0; font-size: 1.38rem; }
+.mob-dashboard-head p { margin: 4px 0 0; color: var(--muted); font-size: 0.86rem; }
+.mob-refresh, .mob-date-actions .btn { min-height: 44px; }
+.mob-date-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
+
 .mob-hero-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 4px;
 }
 
 .mob-hero-kicker {
@@ -1031,21 +1114,39 @@ function refetchAll() {
 }
 
 .mob-hero-pills {
-  display: inline-flex;
-  background: rgba(255, 255, 255, 0.18);
-  padding: 2px;
-  border-radius: 999px;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: rgba(0, 32, 66, 0.25);
+  padding: 3px;
+  border-radius: 14px;
+  gap: 4px;
+  flex: 1;
 }
+
+.mob-hero-controls { display: flex; margin-top: 12px; }
+
+.mob-range-button {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 12px;
+  background: transparent;
+  color: #fff;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.mob-sales-status { margin: 0; min-height: 35px; display: flex; align-items: center; }
 
 .mob-hero-pill {
   border: 0;
   background: transparent;
   color: rgba(255, 255, 255, 0.92);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: 10px;
+  min-height: 44px;
 }
 
 .mob-hero-pill.active {

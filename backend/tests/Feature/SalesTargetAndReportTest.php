@@ -71,6 +71,30 @@ class SalesTargetAndReportTest extends TestCase
         $this->assertDatabaseMissing('crm_sales_targets', ['staff_user_id' => $inactiveSales->id]);
     }
 
+    public function test_mobile_sales_target_summary_keeps_the_same_total_and_staff_scope(): void
+    {
+        $firstRep = $this->createStaff('sales', 'S01');
+        $secondRep = $this->createStaff('sales', 'S02');
+        $manager = $this->createStaff('manager');
+        $this->actingAs($manager, 'staff');
+        $this->postJson('/api/crm/targets', ['month' => '2026-12', 'apply_to_all' => true, 'target_amount' => 1000, 'target_visits' => 0])
+            ->assertOk();
+
+        DB::table('erp_sales_invoices')->insert([
+            'source_system' => 'BPLUS', 'branch_code' => 'HQ', 'doc_type' => 'IV', 'invoice_no' => 'IV01',
+            'erp_customer_code' => 'AR001', 'sold_at' => '2026-12-05 09:00:00', 'net_amount' => 500,
+            'status' => 'posted', 'doc_category' => 'sale', 'dt_properties' => 302, 'salesperson_code' => 'S01',
+        ]);
+
+        foreach ([[$manager, 25], [$firstRep, 50], [$secondRep, 0]] as [$staff, $expectedPercent]) {
+            $this->actingAs($staff, 'staff');
+            $this->getJson('/api/crm/targets?month=2026-12')->assertOk()
+                ->assertJsonPath('summary.overall_sales_pct', $expectedPercent);
+            $this->getJson('/api/crm/targets?month=2026-12&summary_only=1')->assertOk()
+                ->assertExactJson(['summary' => ['overall_sales_pct' => $expectedPercent]]);
+        }
+    }
+
     public function test_targets_require_a_manager_and_valid_input(): void
     {
         $sales = $this->createStaff('sales', 'S01');
@@ -166,18 +190,87 @@ class SalesTargetAndReportTest extends TestCase
 
     public function test_inactive_customers_report_loads_for_sales_and_managers(): void
     {
-        DB::table('erp_customers')->insert([
+        $ar1Id = DB::table('erp_customers')->insertGetId([
             'source_system' => 'BPLUS', 'erp_customer_code' => 'AR001', 'customer_name' => 'Quiet shop',
             'salesperson_code' => 'S01', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('erp_customers')->insert([
+            'source_system' => 'BPLUS', 'erp_customer_code' => 'AR002', 'customer_name' => 'Second shop',
+            'salesperson_code' => 'S01', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $master1Id = DB::table('crm_customer_masters')->insertGetId([
+            'internal_customer_code' => 'POP-ERP-000001',
+            'erp_customer_id' => $ar1Id,
+            'erp_source_system' => 'BPLUS',
+            'erp_customer_code' => 'AR001',
+            'link_status' => 'linked',
+            'display_name' => 'Quiet shop',
+            'created_source' => 'erp_mirror',
+            'created_at' => now(),
+            'updated_at' => now(),
         ]);
 
         foreach ([$this->createStaff('sales', 'S01'), $this->createStaff('manager')] as $staff) {
             $this->actingAs($staff, 'staff');
-            $this->getJson('/api/crm/inactive-customers?days=30')
+            $full = $this->getJson('/api/crm/inactive-customers?days=30')
                 ->assertOk()
                 ->assertJsonPath('days_threshold', 30)
-                ->assertJsonStructure(['reference_date', 'summary', 'rows']);
+                ->assertJsonStructure(['reference_date', 'summary', 'rows'])
+                ->assertJsonCount(2, 'rows');
+
+            $rowsByCode = collect($full->json('rows'))->keyBy('erp_customer_code');
+            $this->assertSame($master1Id, $rowsByCode['AR001']['customer_master_id']);
+            $this->assertNull($rowsByCode['AR002']['customer_master_id']);
+
+            $this->getJson('/api/crm/inactive-customers?days=30&limit=1')->assertOk()
+                ->assertJsonPath('summary', $full->json('summary'))
+                ->assertJsonCount(1, 'rows')
+                ->assertJsonPath('rows.0.erp_customer_code', $full->json('rows.0.erp_customer_code'))
+                ->assertJsonPath('rows.0.customer_master_id', $full->json('rows.0.customer_master_id'));
         }
+    }
+
+    public function test_inactive_customers_ignores_merged_master_aliases(): void
+    {
+        $activeErpId = DB::table('erp_customers')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_customer_code' => 'AR101', 'customer_name' => 'Active Master Shop',
+            'salesperson_code' => 'S01', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $mergedErpId = DB::table('erp_customers')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_customer_code' => 'AR102', 'customer_name' => 'Merged Alias Shop',
+            'salesperson_code' => 'S01', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $activeMasterId = DB::table('crm_customer_masters')->insertGetId([
+            'internal_customer_code' => 'POP-ERP-000101',
+            'erp_customer_id' => $activeErpId,
+            'erp_source_system' => 'BPLUS',
+            'erp_customer_code' => 'AR101',
+            'link_status' => 'linked',
+            'display_name' => 'Active Master Shop',
+            'created_source' => 'erp_mirror',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('crm_customer_masters')->insert([
+            'internal_customer_code' => 'POP-ERP-000102',
+            'erp_customer_id' => $mergedErpId,
+            'erp_source_system' => 'BPLUS',
+            'erp_customer_code' => 'AR102',
+            'link_status' => 'merged',
+            'merged_into_customer_master_id' => $activeMasterId,
+            'display_name' => 'Merged Alias Shop',
+            'created_source' => 'erp_mirror',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($this->createStaff('manager'), 'staff');
+        $res = $this->getJson('/api/crm/inactive-customers?days=30')->assertOk();
+        $rowsByCode = collect($res->json('rows'))->keyBy('erp_customer_code');
+
+        $this->assertSame($activeMasterId, $rowsByCode['AR101']['customer_master_id']);
+        $this->assertArrayHasKey('AR102', $rowsByCode);
+        $this->assertNull($rowsByCode['AR102']['customer_master_id']);
     }
 
     public function test_system_health_is_reported_without_reaching_real_services(): void

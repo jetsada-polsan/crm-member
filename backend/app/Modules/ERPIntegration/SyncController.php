@@ -280,10 +280,19 @@ final class SyncController
         }, 3);
 
         // A replay does not change data; a committed batch can update existing
-        // rows without changing their IDs, so cached analytics must be expired.
+        // rows without changing their IDs, so only matching analytics scopes are expired.
         if (! $already) {
-            SalesRules::invalidateCache();
-            CustomerAccess::clearCache();
+            $cacheScope = match ($kind) {
+                'customers', 'salespersons' => 'customers',
+                'products', 'prices' => 'products',
+                'invoices' => 'invoices',
+                'members' => 'members',
+                default => 'all',
+            };
+            SalesRules::invalidateCache($cacheScope);
+            if (in_array($kind, ['customers', 'salespersons', 'invoices'], true)) {
+                CustomerAccess::clearCache();
+            }
         }
 
         $staffSync = null;

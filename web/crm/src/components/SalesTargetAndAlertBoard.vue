@@ -309,12 +309,22 @@
               <td style="text-align: right">
                 <div class="row-actions" style="justify-content: flex-end">
                   <RouterLink
-                    :to="`/customer-360/${c.id}`"
+                    v-if="c.customer_master_id"
+                    :to="`/customer-360/${c.customer_master_id}`"
                     class="btn light"
                     style="min-height: 36px; padding: 6px 10px; font-size: 12.5px"
                   >
                     🔍 360°
                   </RouterLink>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn light"
+                    style="min-height: 36px; padding: 6px 10px; font-size: 12.5px"
+                    @click="openDetailDrawer('erp', Number(c.id))"
+                  >
+                    🔍 ดูข้อมูล
+                  </button>
                   <button
                     type="button"
                     class="btn primary"
@@ -357,7 +367,12 @@
             ยอดซื้อสะสม <b>฿{{ money(c.total_sales_net) }}</b> ({{ fmt(c.sale_invoice_count) }} บิล)
           </div>
           <div class="mob-card-actions">
-            <RouterLink :to="`/customer-360/${c.id}`" class="btn light">🔍 360°</RouterLink>
+            <RouterLink v-if="c.customer_master_id" :to="`/customer-360/${c.customer_master_id}`" class="btn light">
+              🔍 360°
+            </RouterLink>
+            <button v-else type="button" class="btn light" @click="openDetailDrawer('erp', Number(c.id))">
+              🔍 ดูข้อมูล
+            </button>
             <button type="button" class="btn primary" @click="openVisitWizard({ kind: 'erp', id: Number(c.id) })">
               📸 เช็คอิน
             </button>
@@ -405,7 +420,7 @@ import { RouterLink } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
 import BaseModal from '../../../shared/components/BaseModal.vue';
 import { toast } from '../../../shared/composables/useUiStore.js';
-import { crmGet, crmMutate, fmt, me, money, openVisitWizard } from '../composables/useCrmSession.js';
+import { crmGet, crmMutate, fmt, me, money, openDetailDrawer, openVisitWizard } from '../composables/useCrmSession.js';
 
 const activeTab = ref('targets');
 const alertMode = ref('all_alerts');

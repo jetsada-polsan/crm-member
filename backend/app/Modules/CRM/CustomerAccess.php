@@ -136,7 +136,7 @@ final class CustomerAccess
             ];
         };
 
-        $map = SalesRules::cacheRemember('reservation_sp_map', 3600, $compute, allowStale: true);
+        $map = SalesRules::cacheRemember('reservation_sp_map', 3600, $compute, allowStale: true, scope: 'invoices');
         if (! app()->runningUnitTests()) {
             self::$reservationMapMemo = $map;
         }
@@ -451,7 +451,7 @@ final class CustomerAccess
                 ->all();
         };
 
-        $ids = SalesRules::cacheRemember('inactive_erp_customer_ids', 3600, $compute, allowStale: false);
+        $ids = SalesRules::cacheRemember('inactive_erp_customer_ids', 3600, $compute, allowStale: false, scope: 'customers');
         if (! app()->runningUnitTests()) {
             self::$inactiveCustIdsMemo = $ids;
         }
@@ -650,7 +650,7 @@ final class CustomerAccess
                 ->all();
         };
 
-        $ids = SalesRules::cacheRemember('sp_unassigned_cust_ids:'.$spCode, 3600, $compute, allowStale: false);
+        $ids = SalesRules::cacheRemember('sp_unassigned_cust_ids:'.$spCode, 3600, $compute, allowStale: false, scope: 'sales_cust');
         if (! app()->runningUnitTests()) {
             self::$unassignedCustIdsMemo[$spCode] = $ids;
         }
@@ -703,7 +703,7 @@ final class CustomerAccess
             return $compute();
         }
 
-        return SalesRules::cacheRemember('route_customer_ids:'.implode(',', $routes), 900, $compute, allowStale: true);
+        return SalesRules::cacheRemember('route_customer_ids:'.implode(',', $routes), 900, $compute, allowStale: true, scope: 'sales_cust');
     }
 
     /**

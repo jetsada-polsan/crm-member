@@ -1,11 +1,9 @@
 <template>
-  <div>
-    <PageHeader :class="{ 'c360-has-pick': selectedMasterId }" title="ข้อมูลลูกค้าแบบละเอียด" subtitle="ดูข้อมูลร้าน ยอดซื้อใน ERP ประวัติเข้าพบ และสถานะสมาชิกได้ในหน้าเดียว">
-      <template #secondary>
+  <div class="customer-document">
+    <DocumentHeading title="ข้อมูลลูกค้า 360°" english-title="Customer Profile">
+      <template #actions>
         <RouterLink to="/customers" class="btn">← กลับรายการลูกค้า</RouterLink>
         <button v-if="selectedMasterId" type="button" class="btn light" @click="refetchDetail">⟳ รีเฟรช</button>
-      </template>
-      <template v-if="detail?.erp_customer || detail?.crm_lead" #primary>
         <button
           v-if="detail?.erp_customer"
           type="button"
@@ -23,27 +21,27 @@
           📸 บันทึกเข้าพบร้านนี้
         </button>
       </template>
-    </PageHeader>
+    </DocumentHeading>
 
     <!-- Searchable Customer Master Picker -->
-    <div :class="['card panel-pad c360-picker', { 'c360-has-pick': selectedMasterId }]" style="margin-bottom: 16px">
+    <div :class="['card panel-pad customer-document-panel c360-picker', { 'c360-has-pick': selectedMasterId }]" style="margin-bottom: 16px">
       <div class="head-filter" style="margin-bottom: 0">
         <input
           v-model="pickerSearch"
           class="filter-search-input"
-          placeholder="ค้นหา Customer Master เพื่อดู 360° (ชื่อร้าน, รหัส CRM, รหัส ERP, เบอร์โทร)..."
+          aria-label="ค้นหาลูกค้าเพื่อเปิดข้อมูล 360°"
+          placeholder="ค้นหาชื่อร้าน รหัสลูกหนี้ Bplus หรือเบอร์โทร"
         />
         <select :value="selectedMasterId || ''" class="filter-search-input" @change="selectMaster($event.target.value)">
           <option value="">-- เลือกลูกค้าจากรายการ --</option>
           <option v-for="item in pickerRows" :key="item.customer_master_id" :value="String(item.customer_master_id)">
-            {{ item.internal_customer_code }} · {{ item.display_name }}
-            {{ item.erp_customer_code ? `(${item.erp_customer_code})` : '(Lead Only)' }}
+            {{ item.erp_customer_code || 'รอเปิดรหัส Bplus' }} · {{ item.display_name }}
           </option>
         </select>
       </div>
     </div>
 
-    <div v-if="!selectedMasterId" class="card panel-pad">
+    <div v-if="!selectedMasterId" class="card panel-pad customer-document-panel">
       <h3 style="margin: 0 0 8px">เลือกลูกค้าเพื่อเปิดมุมมอง Customer 360°</h3>
       <p class="small muted" style="margin: 0 0 14px">
         คลิกรายการด้านล่างเพื่อดูยอดขายสุทธิจาก Bplus ERP, ประวัติเข้าพบ, หลักฐานภาพถ่าย และ Audit History
@@ -52,10 +50,9 @@
         <table class="table">
           <thead>
             <tr>
-              <th>รหัส CRM</th>
+              <th>รหัสลูกหนี้ Bplus</th>
               <th>ชื่อร้านค้า</th>
-              <th>รหัส ERP</th>
-              <th>Pipeline</th>
+              <th>สถานะร้านค้า</th>
               <th>ยอดสุทธิก่อน VAT</th>
               <th></th>
             </tr>
@@ -68,21 +65,18 @@
               @click="selectMaster(item.customer_master_id)"
             >
               <td>
-                <span class="tag blue">{{ item.internal_customer_code }}</span>
+                <b v-if="item.erp_customer_code" class="customer-account-code">{{ item.erp_customer_code }}</b>
+                <span v-else class="small muted">รอเปิดรหัส Bplus</span>
               </td>
               <td>
                 <b>{{ item.display_name }}</b>
                 <div class="small muted">{{ item.phone || '—' }} · {{ item.province || '—' }}</div>
               </td>
               <td>
-                <span v-if="item.erp_customer_code" class="tag gray">{{ item.erp_customer_code }}</span>
-                <span v-else class="small muted">ยังไม่เชื่อม ERP</span>
-              </td>
-              <td>
                 <span v-if="item.pipeline_stage" class="tag" :class="stageTagClass(item.pipeline_stage)">
                   {{ stageLabel(item.pipeline_stage) }}
                 </span>
-                <span v-else class="tag green">ERP Direct</span>
+                <span v-else-if="item.erp_customer_code" class="tag green">ลูกค้า Bplus</span>
               </td>
               <td>
                 <b>{{ fmt(item.total_sales_net) }} ฿</b>
@@ -105,10 +99,11 @@
         >
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px">
             <strong>{{ item.display_name }}</strong>
-            <span class="tag blue">{{ item.internal_customer_code }}</span>
+            <b v-if="item.erp_customer_code" class="customer-account-code">{{ item.erp_customer_code }}</b>
+            <span v-else class="small muted">รอเปิดรหัส Bplus</span>
           </div>
           <div class="small muted" style="margin-top: 4px">
-            ERP: {{ item.erp_customer_code || 'ยังไม่เชื่อม' }} · ยอดสุทธิ {{ fmt(item.total_sales_net) }} ฿
+            ยอดสุทธิ {{ fmt(item.total_sales_net) }} ฿
           </div>
         </div>
       </div>
@@ -119,29 +114,35 @@
 
     <template v-else-if="detail">
       <!-- Top Identity Summary Banner -->
-      <div class="card panel-pad" style="margin-bottom: 16px">
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap">
+      <div class="card panel-pad customer-document-panel customer-document-identity" style="margin-bottom: 16px">
+        <div class="customer-identity-top">
           <div>
-            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px">
-              <span class="tag blue">{{ detail.internal_customer.internal_customer_code }}</span>
-              <span class="tag" :class="detail.erp_customer ? 'green' : 'orange'">
-                {{ detail.erp_customer ? `ERP: ${detail.erp_customer.erp_customer_code}` : 'ยังไม่เชื่อม ERP' }}
-              </span>
+            <h2>{{ detail.internal_customer.display_name }}</h2>
+            <div class="small muted">
+              โทร {{ detail.internal_customer.phone || '—' }} · {{ detail.internal_customer.shop_type || 'ร้านค้า' }} ·
+              {{ detail.internal_customer.province || detail.internal_customer.district || 'ไม่ระบุจังหวัด' }}
+            </div>
+            <div class="customer-identity-status">
               <span v-if="detail.crm_lead" class="tag" :class="stageTagClass(detail.crm_lead.pipeline_stage)">
                 {{ stageLabel(detail.crm_lead.pipeline_stage) }}
               </span>
               <span class="tag" :class="detail.member_link?.verification_status === 'verified' ? 'purple' : 'gray'">
-                Member: {{ detail.member_link?.verification_status || 'ยังไม่ผูก' }}
+                สมาชิก {{ detail.member_link?.verification_status === 'verified' ? 'ยืนยันแล้ว' : detail.member_link ? 'รอตรวจสอบ' : 'ยังไม่ผูก' }}
               </span>
             </div>
-            <h3 style="margin: 0 0 4px">{{ detail.internal_customer.display_name }}</h3>
-            <div class="small muted">
-              โทร: {{ detail.internal_customer.phone || '—' }} · {{ detail.internal_customer.shop_type || 'ร้านค้า' }} ·
-              {{ detail.internal_customer.province || detail.internal_customer.district || 'ไม่ระบุจังหวัด' }}
-            </div>
           </div>
+          <dl class="customer-identity-account">
+            <dt>รหัสลูกหนี้ Bplus</dt>
+            <dd>{{ detail.erp_customer?.erp_customer_code || 'รอเปิดรหัส Bplus' }}</dd>
+          </dl>
+        </div>
 
-          <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <div class="customer-identity-controls">
+          <details v-if="detail.internal_customer.internal_customer_code">
+            <summary>รหัสอ้างอิงภายใน CRM</summary>
+            <b>{{ detail.internal_customer.internal_customer_code }}</b>
+          </details>
+          <div v-if="detail.crm_lead || (isManager && detail.erp_customer)" class="customer-identity-actions">
             <button
               v-if="
                 detail.crm_lead && !detail.erp_customer && detail.crm_lead.pipeline_stage !== 'erp_creation_requested'
@@ -182,7 +183,7 @@
         </div>
       </div>
 
-      <section v-if="detail.erp_customer" class="card panel-pad" style="margin-bottom: 16px">
+      <section v-if="detail.erp_customer" class="card panel-pad customer-document-panel" style="margin-bottom: 16px">
         <h3 style="margin: 0 0 12px">ยอดซื้อและประวัติบิลตามช่วงวันที่</h3>
         <CustomerPurchaseHistory :customer-id="detail.erp_customer.id" />
       </section>
@@ -196,7 +197,7 @@
           </div>
           <template v-if="detail.erp_customer">
             <div class="minirow">
-              <span>รหัส ERP</span><b>{{ detail.erp_customer.erp_customer_code }}</b>
+              <span>รหัสลูกหนี้ Bplus</span><b>{{ detail.erp_customer.erp_customer_code }}</b>
             </div>
             <div class="minirow">
               <span>ชื่อใน Bplus</span><span>{{ detail.erp_customer.customer_name }}</span>
@@ -423,7 +424,8 @@ import { computed, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
 import BaseModal from '../../../shared/components/BaseModal.vue';
-import PageHeader from '../../../shared/components/PageHeader.vue';
+import DocumentHeading from '../components/DocumentHeading.vue';
+import '../components/customer-document.css';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
 import CustomerPurchaseHistory from '../components/CustomerPurchaseHistory.vue';
 import { askConfirm, toast } from '../../../shared/composables/useUiStore.js';
@@ -452,7 +454,7 @@ const selectedMasterId = computed(() => {
 const { data: pickerData } = useQuery({
   queryKey: computed(() => ['crm', 'customer360-picker', pickerSearch.value]),
   queryFn: ({ signal }) => {
-    const p = new URLSearchParams({ paginate: '1', per_page: '20' });
+    const p = new URLSearchParams({ paginate: '1', per_page: '20', sort: 'code_asc' });
     if (pickerSearch.value.trim()) p.set('q', pickerSearch.value.trim());
     return crmGet(`/customer-master?${p.toString()}`, { signal });
   },
@@ -523,7 +525,7 @@ async function requestErpCreation() {
     });
     toast.success('ส่งคำขอเปิดบัญชี ERP เรียบร้อย');
     invalidateCrmData(['leads', 'master', 'dashboard']);
-    await Promise.all([refetchDetail(), refetchAudit()]);
+    await (isManager.value ? Promise.all([refetchDetail(), refetchAudit()]) : refetchDetail());
   } catch (err) {
     toast.error('ส่งคำขอไม่สำเร็จ', err);
   } finally {
@@ -542,7 +544,7 @@ async function confirmLinkErp() {
     linkErpModalOpen.value = false;
     toast.success('เชื่อม Customer Master กับ ERP แล้ว');
     invalidateCrmData(['leads', 'master', 'dashboard']);
-    await Promise.all([refetchDetail(), refetchAudit()]);
+    await (isManager.value ? Promise.all([refetchDetail(), refetchAudit()]) : refetchDetail());
   } catch (err) {
     toast.error('เชื่อม ERP ไม่สำเร็จ', err);
   } finally {
@@ -566,7 +568,7 @@ async function unlinkErp() {
     });
     toast.success('ยกเลิกการเชื่อม ERP แล้ว (ข้อมูล CRM ถูกเก็บรักษาไว้)');
     invalidateCrmData(['leads', 'master', 'dashboard']);
-    await Promise.all([refetchDetail(), refetchAudit()]);
+    await (isManager.value ? Promise.all([refetchDetail(), refetchAudit()]) : refetchDetail());
   } catch (err) {
     toast.error('ยกเลิกไม่สำเร็จ', err);
   } finally {
@@ -602,8 +604,7 @@ async function viewVisitPhotos(visitId) {
 
 <style scoped>
 @media (max-width: 760px) {
-  .c360-picker.c360-has-pick,
-  .c360-has-pick :deep(.pagehead-secondary) {
+  .c360-picker.c360-has-pick {
     display: none;
   }
 }

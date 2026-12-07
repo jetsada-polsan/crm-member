@@ -39,7 +39,12 @@
           :groups="visibleNavGroups"
           :active-route-name="String(route.name || '')"
           :offline-draft-count="offlineDrafts.length"
-          @prefetch="(name) => prefetchRouteView(name, { withData: true })"
+          @prefetch="
+            (payload) =>
+              typeof payload === 'string'
+                ? prefetchRouteView(payload, { withData: false })
+                : prefetchRouteView(payload?.name, { withData: Boolean(payload?.withData) })
+          "
           @navigate="mobileSidebarOpen = false"
           @open-visit="
             mobileSidebarOpen = false;
@@ -241,6 +246,19 @@
           </button>
         </div>
 
+        <button
+          v-if="!isExecutive"
+          type="button"
+          class="quick-tile wide sheet-quote-tile"
+          @click="runMobileNav('/quotations?create=1')"
+        >
+          <span class="quick-icon" aria-hidden="true">🧾</span>
+          <div>
+            <strong>ออกใบเสนอราคา</strong>
+            <small>เลือกสินค้าพร้อมรูปภาพ &amp; ส่งลิงก์ทาง LINE</small>
+          </div>
+        </button>
+
         <div class="sheet-quick-links">
           <button type="button" class="sheet-mini-link" @click="runMobileNav('/map')">
             <span>🗺️</span>
@@ -321,6 +339,7 @@ import { CRM_ROUTES, prefetchRouteView, scheduleIdlePrefetch } from './router.js
 import {
   authChecked,
   closeLightbox,
+  isExecutive,
   isManager,
   lightboxState,
   logged,
@@ -372,7 +391,6 @@ const activeNavMeta = computed(() => findNavMetaByRouteName(visibleNavGroups.val
 
 const pageTitle = computed(() => activeNavMeta.value?.item?.label || route.meta?.label || 'POPSTAR Connect');
 
-
 /** Which bottom tab owns the current page, so sub-pages keep their parent tab lit. */
 const MOBILE_TAB_SECTIONS = {
   customers: ['/customers', '/customer-360', '/map', '/quick-add', '/pipeline', '/erp-customers'],
@@ -395,6 +413,10 @@ const showMobileBack = computed(() => {
 });
 
 function handleMobileBack() {
+  if (route.name === 'quotations' && route.query.id) {
+    router.push({ name: 'quotations' });
+    return;
+  }
   if (activeNavMeta.value?.group?.showInMore) {
     router.push('/more');
     return;
@@ -598,6 +620,30 @@ onUnmounted(() => {
 .sheet-mini-link:active {
   transform: scale(0.97);
   background: var(--blue-soft);
+}
+
+.sheet-quote-tile {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.sheet-quote-tile .quick-icon {
+  font-size: 26px;
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.sheet-quote-tile small {
+  color: #047857;
 }
 
 .font-preset-select {

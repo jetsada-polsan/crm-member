@@ -174,7 +174,7 @@ async function save(route, staffIds, close = false) {
   try {
     const fresh = await crmMutate(assignUrl(route), 'PUT', { staff_ids: staffIds });
     queryClient.setQueryData(['crm-route-assignments'], fresh);
-    queryClient.invalidateQueries({ queryKey: ['crm-settings-overview'] });
+    queryClient.invalidateQueries({ queryKey: ['crm', 'settings-overview'] });
     toast.success(`บันทึก${routeTitle(route)}แล้ว`);
     if (close) editing.value = null;
   } catch (e) {
@@ -190,7 +190,10 @@ async function acceptAll() {
     for (const r of pendingSuggestions.value) {
       fresh = await crmMutate(assignUrl(r), 'PUT', { staff_ids: [r.suggested_staff.id] });
     }
-    if (fresh) queryClient.setQueryData(['crm-route-assignments'], fresh);
+    if (fresh) {
+      queryClient.setQueryData(['crm-route-assignments'], fresh);
+      queryClient.invalidateQueries({ queryKey: ['crm', 'settings-overview'] });
+    }
     toast.success('ยืนยันสายตามที่ระบบเสนอแล้ว');
   } catch (e) {
     toast.error('ยืนยันไม่ครบ', e);

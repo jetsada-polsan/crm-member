@@ -72,6 +72,174 @@ class CustomerPurchaseHistoryTest extends TestCase
         Storage::disk('public')->assertExists($path);
     }
 
+    public function test_product_catalog_returns_only_cover_image_and_gallery_endpoint_loads_all_photos_on_demand(): void
+    {
+        Storage::fake('public');
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTekAAAAASUVORK5CYII=');
+        $productId = DB::table('erp_products')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_product_code' => 'FG-ALBUM', 'product_name' => 'สินค้าทดสอบอัลบั้ม',
+            'image_url' => null, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('erp_price_snapshots')->insert([
+            'source_system' => 'BPLUS', 'price_book_code' => '0', 'synced_at' => now(), 'row_count' => 1,
+        ]);
+        DB::table('erp_product_prices')->insert([
+            'source_system' => 'BPLUS', 'price_book_code' => '0', 'erp_price_key' => '1',
+            'erp_product_code' => 'FG-ALBUM', 'goods_code' => 'FG-ALBUM', 'product_name' => 'สินค้าทดสอบอัลบั้ม', 'unit' => 'ลัง', 'price' => 450,
+        ]);
+
+        $imageIds = [];
+        foreach ([1, 2, 3] as $order) {
+            $path = "products/fgalbum/photo_{$order}.png";
+            Storage::disk('public')->put($path, $png);
+            $imageIds[] = DB::table('erp_product_images')->insertGetId([
+                'erp_product_id' => $productId,
+                'image_url' => '/storage/'.$path,
+                'sort_order' => $order,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        // Gallery endpoint must require staff auth
+        $this->getJson('/api/crm/products/FG-ALBUM/images')->assertUnauthorized();
+
+        $this->actingAs($this->createStaff('sales', 'SL01'), 'staff');
+
+        // Catalog list returns ONLY the cover photo (1 item in images[]) plus total image_count = 3
+        $catalog = $this->getJson('/api/crm/product-catalog?q=FG-ALBUM')
+            ->assertOk()
+            ->assertJsonPath('grouped_products.0.image_count', 3)
+            ->assertJsonCount(1, 'grouped_products.0.images');
+
+        $coverUrl = $catalog->json('grouped_products.0.image_url');
+        $this->assertSame($coverUrl, $catalog->json('grouped_products.0.images.0.url'));
+        $this->assertSame($imageIds[0], $catalog->json('grouped_products.0.images.0.id'));
+
+        // Opening the album fetches all 3 photos in order on demand
+        $gallery = $this->getJson('/api/crm/products/FG-ALBUM/images')
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('image_count', 3)
+            ->assertJsonCount(3, 'images')
+            ->assertJsonPath('images.0.id', $imageIds[0])
+            ->assertJsonPath('images.1.id', $imageIds[1])
+            ->assertJsonPath('images.2.id', $imageIds[2]);
+
+        // Image route serves with private cache header
+        $secondImgRes = $this->get($gallery->json('images.1.url'))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/png');
+        $this->assertStringContainsString('private', (string) $secondImgRes->headers->get('Cache-Control'));
+        $this->assertStringContainsString('max-age=86400', (string) $secondImgRes->headers->get('Cache-Control'));
+    }
+
+    public function test_product_catalog_and_products_include_fallback_covers_without_faking_real_image_count(): void
+    {
+        Storage::fake('public');
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTekAAAAASUVORK5CYII=');
+        Storage::disk('public')->put('products/real/cover.png', $png);
+
+        DB::table('erp_products')->insert([
+            [
+                'source_system' => 'BPLUS', 'erp_product_code' => 'FG-REAL', 'product_name' => 'ซอสปรุงรสแท้ 700มล.',
+                'category_code' => '206', 'category_name' => 'เครื่องปรุงรส', 'image_url' => '/storage/products/real/cover.png',
+                'created_at' => now(), 'updated_at' => now(),
+            ],
+            [
+                'source_system' => 'BPLUS', 'erp_product_code' => 'FG-FB', 'product_name' => 'ปลาคาร์ฟ หลอดไข่มุก 11mm.',
+                'category_code' => '208', 'category_name' => 'Packing/บรรจุภัณฑ์', 'image_url' => null,
+                'created_at' => now(), 'updated_at' => now(),
+            ],
+        ]);
+        DB::table('erp_price_snapshots')->insert([
+            'source_system' => 'BPLUS', 'price_book_code' => '0', 'synced_at' => now(), 'row_count' => 2,
+        ]);
+        DB::table('erp_product_prices')->insert([
+            [
+                'source_system' => 'BPLUS', 'price_book_code' => '0', 'erp_price_key' => 'R1',
+                'erp_product_code' => 'FG-REAL', 'goods_code' => 'FG-REAL', 'product_name' => 'ซอสปรุงรสแท้ 700มล.',
+                'category_name' => 'เครื่องปรุงรส', 'unit' => 'ขวด', 'price' => 45,
+            ],
+            [
+                'source_system' => 'BPLUS', 'price_book_code' => '0', 'erp_price_key' => 'F1',
+                'erp_product_code' => 'FG-FB', 'goods_code' => 'FG-FB', 'product_name' => 'ปลาคาร์ฟ หลอดไข่มุก 11mm.',
+                'category_name' => 'Packing/บรรจุภัณฑ์', 'unit' => 'แพ็ค', 'price' => 28,
+            ],
+        ]);
+
+        $this->actingAs($this->createStaff('sales', 'SL01'), 'staff');
+
+        $realCatalog = $this->getJson('/api/crm/product-catalog?q=FG-REAL')
+            ->assertOk()
+            ->assertJsonPath('grouped_products.0.category_code', '206')
+            ->assertJsonPath('grouped_products.0.has_real_image', true)
+            ->assertJsonPath('grouped_products.0.image_count', 1)
+            ->assertJsonPath('grouped_products.0.fallback_image_url', '/catalog-covers/seasoning-sauces.webp');
+        $this->assertNotEmpty($realCatalog->json('grouped_products.0.fallback_label'));
+
+        $fallbackCatalog = $this->getJson('/api/crm/product-catalog?q=FG-FB')
+            ->assertOk()
+            ->assertJsonPath('grouped_products.0.category_code', '208')
+            ->assertJsonPath('grouped_products.0.image_url', null)
+            ->assertJsonPath('grouped_products.0.images', [])
+            ->assertJsonPath('grouped_products.0.image_count', 0)
+            ->assertJsonPath('grouped_products.0.has_real_image', false)
+            ->assertJsonPath('grouped_products.0.fallback_image_url', '/catalog-covers/straws.webp');
+        $this->assertNotEmpty($fallbackCatalog->json('grouped_products.0.fallback_label'));
+
+        $productsIndex = $this->getJson('/api/crm/products?q=FG-FB')
+            ->assertOk()
+            ->assertJsonPath('0.erp_product_code', 'FG-FB')
+            ->assertJsonPath('0.image_url', null)
+            ->assertJsonPath('0.has_real_image', false)
+            ->assertJsonPath('0.fallback_image_url', '/catalog-covers/straws.webp');
+        $this->assertNotEmpty($productsIndex->json('0.fallback_label'));
+    }
+
+    public function test_deleting_shared_product_image_keeps_file_until_last_reference_is_removed(): void
+    {
+        Storage::fake('public');
+        $sharedPath = 'products/shared/cover_1.webp';
+        Storage::disk('public')->put($sharedPath, 'webp-bytes');
+
+        $productAId = DB::table('erp_products')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_product_code' => 'FG-SHARE-A', 'product_name' => 'สินค้า A',
+            'image_url' => '/storage/'.$sharedPath, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $productBId = DB::table('erp_products')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_product_code' => 'FG-SHARE-B', 'product_name' => 'สินค้า B',
+            'image_url' => 'http://127.0.0.1:8000/storage/'.$sharedPath, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $galleryCId = DB::table('erp_products')->insertGetId([
+            'source_system' => 'BPLUS', 'erp_product_code' => 'FG-SHARE-C', 'product_name' => 'สินค้า C',
+            'image_url' => null, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $galleryImageId = DB::table('erp_product_images')->insertGetId([
+            'erp_product_id' => $galleryCId,
+            'image_url' => '/storage/'.$sharedPath,
+            'sort_order' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($this->createStaff('admin'), 'staff');
+
+        // Deleting A's cover must keep file because B & C still reference it
+        $this->deleteJson('/api/crm/products/FG-SHARE-A/image')->assertOk();
+        $this->assertNull(DB::table('erp_products')->where('id', $productAId)->value('image_url'));
+        Storage::disk('public')->assertExists($sharedPath);
+
+        // Deleting B's cover must still keep file because C's gallery row references it
+        $this->deleteJson('/api/crm/products/FG-SHARE-B/image')->assertOk();
+        $this->assertNull(DB::table('erp_products')->where('id', $productBId)->value('image_url'));
+        Storage::disk('public')->assertExists($sharedPath);
+
+        // Deleting the final reference (C's gallery image) deletes the file from storage
+        $this->deleteJson("/api/crm/products/FG-SHARE-C/images/{$galleryImageId}")->assertOk();
+        Storage::disk('public')->assertMissing($sharedPath);
+    }
+
     public function test_sales_rep_cannot_read_another_reps_customer_bills(): void
     {
         $otherCustomerId = $this->createCustomer('AR-OTHER', 'SL99');

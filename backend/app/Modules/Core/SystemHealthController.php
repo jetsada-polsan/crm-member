@@ -46,32 +46,40 @@ final class SystemHealthController
         $bridgeToken = trim((string) config('popstar.local_bridge_token', ''));
         $bridgeHeaders = $bridgeToken !== '' ? ['X-Bridge-Token' => $bridgeToken] : [];
 
-        $brT0 = microtime(true);
-        $bridge = [
-            'ok' => false,
-            'url' => $bridgeBase,
-            'sql_configured' => false,
-            'driver' => null,
-            'message' => 'Bridge offline',
-            'latency_ms' => 0,
-            'sql_test' => null,
-        ];
-        try {
-            $hRes = Http::withHeaders($bridgeHeaders)->timeout(3)->get($bridgeBase.'/health');
-            $bridge['latency_ms'] = round((microtime(true) - $brT0) * 1000, 1);
-            if ($hRes->successful()) {
-                $hj = $hRes->json() ?? [];
-                $bridge['ok'] = (bool) ($hj['ok'] ?? true);
-                $bridge['sql_configured'] = (bool) ($hj['sql_configured'] ?? false);
-                $bridge['driver'] = $hj['driver'] ?? null;
-                $bridge['message'] = $hj['message'] ?? 'Bridge online';
-            } else {
-                $bridge['message'] = 'Bridge HTTP '.$hRes->status();
+        $probeBridge = static function () use ($bridgeBase, $bridgeHeaders): array {
+            $brT0 = microtime(true);
+            $result = [
+                'ok' => false,
+                'url' => $bridgeBase,
+                'sql_configured' => false,
+                'driver' => null,
+                'message' => 'Bridge offline',
+                'latency_ms' => 0,
+                'sql_test' => null,
+            ];
+            try {
+                $hRes = Http::withHeaders($bridgeHeaders)->timeout(1)->get($bridgeBase.'/health');
+                $result['latency_ms'] = round((microtime(true) - $brT0) * 1000, 1);
+                if ($hRes->successful()) {
+                    $hj = $hRes->json() ?? [];
+                    $result['ok'] = (bool) ($hj['ok'] ?? true);
+                    $result['sql_configured'] = (bool) ($hj['sql_configured'] ?? false);
+                    $result['driver'] = $hj['driver'] ?? null;
+                    $result['message'] = $hj['message'] ?? 'Bridge online';
+                } else {
+                    $result['message'] = 'Bridge HTTP '.$hRes->status();
+                }
+            } catch (Throwable $e) {
+                $result['latency_ms'] = round((microtime(true) - $brT0) * 1000, 1);
+                $result['message'] = 'ไม่สามารถเชื่อมต่อ Local ERP Bridge (127.0.0.1:18900)';
             }
-        } catch (Throwable $e) {
-            $bridge['latency_ms'] = round((microtime(true) - $brT0) * 1000, 1);
-            $bridge['message'] = 'ไม่สามารถเชื่อมต่อ Local ERP Bridge (127.0.0.1:18900)';
-        }
+
+            return $result;
+        };
+
+        $bridge = (! $testSql && ! app()->runningUnitTests())
+            ? Cache::remember('popstar:bridge_health:'.sha1($bridgeBase), 15, $probeBridge)
+            : $probeBridge();
 
         if ($testSql && $bridge['ok']) {
             $sqlT0 = microtime(true);
@@ -125,17 +133,26 @@ final class SystemHealthController
 
         // 4. Mirror Freshness & Counts (cached via fast erpCacheVersion)
         $mirror = SalesRules::cacheRemember('sys_health_mirror', 300, static function (): array {
-            $invMeta = DB::table('erp_sales_invoices')->selectRaw('COUNT(*) as total, MIN(sold_at) as min_date, MAX(sold_at) as max_date')->first();
+            $fastTableCount = static function (string $table): int {
+                if (DB::connection()->getDriverName() === 'pgsql') {
+                    $est = (int) (DB::selectOne('SELECT COALESCE(reltuples, 0)::bigint AS cnt FROM pg_class WHERE oid = ?::regclass', [$table])->cnt ?? -1);
+                    if ($est > 0) {
+                        return $est;
+                    }
+                }
+
+                return DB::table($table)->count();
+            };
 
             return [
                 'active_customers' => CustomerAccess::applyActiveCustomerFilter(DB::table('erp_customers'), 'erp_customers', false)->count(),
-                'invoices' => (int) ($invMeta->total ?? 0),
-                'invoice_min_date' => $invMeta->min_date ?? null,
-                'invoice_max_date' => $invMeta->max_date ?? null,
-                'sales_items' => DB::table('erp_sales_items')->count(),
+                'invoices' => $fastTableCount('erp_sales_invoices'),
+                'invoice_min_date' => DB::table('erp_sales_invoices')->min('sold_at'),
+                'invoice_max_date' => DB::table('erp_sales_invoices')->max('sold_at'),
+                'sales_items' => $fastTableCount('erp_sales_items'),
                 'product_skus' => DB::table('erp_product_prices')->distinct('erp_product_code')->count('erp_product_code'),
             ];
-        });
+        }, true, 'all');
 
         $crmCounts = [
             'staff_users' => DB::table('staff_users')->count(),

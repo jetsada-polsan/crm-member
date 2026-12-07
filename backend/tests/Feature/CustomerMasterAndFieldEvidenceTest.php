@@ -71,6 +71,61 @@ class CustomerMasterAndFieldEvidenceTest extends TestCase
         $this->assertSame(5, $bkk['meta']['total']);
     }
 
+    public function test_customer_register_orders_bplus_codes_before_paginating_and_lists_crm_only_shops_last(): void
+    {
+        $manager = $this->createStaff('manager');
+        $this->actingAs($manager, 'staff');
+        $codes = array_map(static fn (int $number): string => sprintf('34160-%04d', $number), range(1, 11));
+
+        foreach ([$codes[10], ...array_slice($codes, 0, 10)] as $code) {
+            DB::table('erp_customers')->insert([
+                'source_system' => 'BPLUS',
+                'erp_customer_code' => $code,
+                'customer_name' => 'Bplus '.$code,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        $this->postJson('/api/crm/leads', ['shop_name' => 'ร้านใหม่ที่ยังไม่มีรหัส'])->assertCreated();
+
+        $page1 = $this->getJson('/api/crm/customer-master?sort=code_asc&per_page=10')->assertOk()->json('data');
+        $page2 = $this->getJson('/api/crm/customer-master?sort=code_asc&per_page=10&page=2')->assertOk()->json('data');
+
+        $this->assertSame(array_slice($codes, 0, 10), array_column($page1, 'erp_customer_code'));
+        $this->assertSame([$codes[10], null], array_column($page2, 'erp_customer_code'));
+    }
+
+    public function test_new_crm_shops_continue_existing_internal_serial_across_creation_methods(): void
+    {
+        $manager = $this->createStaff('manager');
+        $this->actingAs($manager, 'staff');
+        DB::table('crm_customer_masters')->insert([
+            ['internal_customer_code' => 'POP-LEAD-000120', 'display_name' => 'Existing CRM record'],
+            ['internal_customer_code' => 'POP-ERP-000900', 'display_name' => 'Existing ERP record'],
+        ]);
+
+        $this->postJson('/api/crm/leads', ['shop_name' => 'ร้านรับซื้อปลานิล'])
+            ->assertCreated()->assertJsonPath('internal_customer_code', 'POP-LEAD-000121');
+        $quick = $this->postJson('/api/crm/leads/quick', [
+            'shop_name' => 'ร้านครัวไม้สัก',
+            'phone' => '0820001102',
+            'shop_type' => 'ร้านอาหาร',
+        ])
+            ->assertCreated()->assertJsonPath('internal_customer_code', 'POP-LEAD-000122');
+        $this->post('/api/crm/leads/import', [
+            'file' => UploadedFile::fake()->createWithContent('shops.csv', "shop_name\nร้านกาแฟดอยเหนือ\n"),
+        ])->assertOk()->assertJsonPath('imported', 1);
+
+        $this->assertDatabaseHas('crm_customer_masters', [
+            'internal_customer_code' => 'POP-LEAD-000123',
+            'display_name' => 'ร้านกาแฟดอยเหนือ',
+            'erp_customer_id' => null,
+        ]);
+        $this->getJson('/api/crm/customer-master/'.$quick->json('customer_master_id'))
+            ->assertOk()->assertJsonPath('internal_customer.internal_customer_code', 'POP-LEAD-000122');
+        $this->assertDatabaseCount('erp_customers', 0);
+    }
+
     public function test_quick_lead_and_customer_master_never_auto_create_erp_or_phone_verify_member(): void
     {
         Storage::fake('local');

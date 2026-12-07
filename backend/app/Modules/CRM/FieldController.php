@@ -1019,7 +1019,11 @@ final class FieldController
                     'updated_at' => $now,
                 ]);
 
-                $this->recordAudit('crm_lead', $leadId, 'csv_imported', ['shop_name' => $shopName]);
+                $master = CustomerMasterController::syncLeadMaster($leadId, $userId);
+                $this->recordAudit('crm_lead', $leadId, 'csv_imported', [
+                    'shop_name' => $shopName,
+                    'internal_customer_code' => $master?->internal_customer_code,
+                ]);
                 $imported++;
             }
         });

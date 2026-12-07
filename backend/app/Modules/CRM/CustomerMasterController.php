@@ -39,7 +39,7 @@ final class CustomerMasterController
     }
 
     /**
-     * Synchronize a crm_customer_masters record for a CRM Lead without mutating erp_customers.
+     * Synchronize the customer master inside the lead's write transaction.
      */
     public static function syncLeadMaster(int $leadId, ?int $actorStaffId = null): ?object
     {
@@ -55,7 +55,7 @@ final class CustomerMasterController
         $erp = $existing?->erp_customer_id
             ? DB::table('erp_customers')->where('id', $existing->erp_customer_id)->first()
             : null;
-        $code = $existing?->internal_customer_code ?? sprintf('POP-LEAD-%06d', $lead->id);
+        $code = $existing?->internal_customer_code ?? self::nextLeadCode();
 
         $payload = [
             'internal_customer_code' => $code,
@@ -91,6 +91,23 @@ final class CustomerMasterController
         }
 
         return DB::table('crm_customer_masters')->where('crm_lead_id', $lead->id)->first();
+    }
+
+    private static function nextLeadCode(): string
+    {
+        $prefix = 'POP-LEAD-';
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement('SELECT pg_advisory_xact_lock(?)', [crc32('crm_customer_masters.lead_code')]);
+        }
+
+        $lastCode = DB::table('crm_customer_masters')
+            ->where('internal_customer_code', 'like', $prefix.'%')
+            ->orderByRaw('LENGTH(internal_customer_code) DESC')
+            ->orderByDesc('internal_customer_code')
+            ->value('internal_customer_code');
+        $lastNumber = $lastCode === null ? 0 : (int) substr($lastCode, strlen($prefix));
+
+        return $prefix.sprintf('%06d', $lastNumber + 1);
     }
 
     /**
@@ -164,7 +181,7 @@ final class CustomerMasterController
             }
 
             return true;
-        }, allowStale: false);
+        }, allowStale: false, scope: 'customers');
 
         $needsMemberFilter = in_array($filter, ['member_verified', 'member_pending'], true);
 
@@ -221,11 +238,13 @@ final class CustomerMasterController
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = min($page, $lastPage);
 
-        if (! $needsMemberFilter) {
-            $attachMemberJoins($q);
+        if ($request->query('sort') === 'code_asc') {
+            $q->orderByRaw('CASE WHEN ec.erp_customer_code IS NULL THEN 1 ELSE 0 END')
+                ->orderBy('ec.erp_customer_code')
+                ->orderBy('ec.source_system');
         }
 
-        $rows = $q->select(
+        $selectCols = [
             'm.id as customer_master_id',
             'm.internal_customer_code',
             'm.crm_lead_id',
@@ -249,26 +268,96 @@ final class CustomerMasterController
             'l.approval_status',
             'l.is_minimal_draft',
             'l.next_follow_up_date',
-            DB::raw('COALESCE(ml_m.id, ml_e.id) as member_link_id'),
-            DB::raw('COALESCE(ml_m.verification_status, ml_e.verification_status) as member_verification_status'),
-            DB::raw('COALESCE(ml_m.verified_at, ml_e.verified_at) as member_verified_at'),
-            DB::raw('COALESCE(ml_m.erp_member_code, ml_e.erp_member_code) as erp_member_code'),
-            'ma.id as member_account_id',
-            'ma.name as member_name',
-            'ma.phone as member_phone',
-            DB::raw('(SELECT COALESCE(SUM(lpl.points_delta), 0) FROM loyalty_points_ledger lpl WHERE lpl.member_account_id = ma.id) as member_points_balance')
-        )
+        ];
+        if ($needsMemberFilter) {
+            array_push(
+                $selectCols,
+                DB::raw('COALESCE(ml_m.id, ml_e.id) as member_link_id'),
+                DB::raw('COALESCE(ml_m.verification_status, ml_e.verification_status) as member_verification_status'),
+                DB::raw('COALESCE(ml_m.verified_at, ml_e.verified_at) as member_verified_at'),
+                DB::raw('COALESCE(ml_m.erp_member_code, ml_e.erp_member_code) as erp_member_code'),
+                'ma.id as member_account_id',
+                'ma.name as member_name',
+                'ma.phone as member_phone',
+                DB::raw('(SELECT COALESCE(SUM(lpl.points_delta), 0) FROM loyalty_points_ledger lpl WHERE lpl.member_account_id = ma.id) as member_points_balance')
+            );
+        }
+
+        $rows = $q->select($selectCols)
             ->orderByDesc('m.id')
             ->offset(($page - 1) * $perPage)
             ->limit($perPage)
             ->get();
+
+        // Hydrate member links + ledger balances ONLY for the <=perPage rows on this page when no member filter is active
+        $linksByMasterId = [];
+        $linksByErpId = [];
+        $pointsByAccountId = [];
+        if (! $needsMemberFilter && $rows->isNotEmpty()) {
+            $masterIds = $rows->pluck('customer_master_id')->filter()->unique()->values()->all();
+            $erpIds = $rows->pluck('erp_customer_id')->filter()->unique()->values()->all();
+            if ($masterIds !== [] || $erpIds !== []) {
+                $links = DB::table('member_erp_links as ml')
+                    ->join('member_accounts as ma', 'ma.id', '=', 'ml.member_account_id')
+                    ->where(static function ($w) use ($masterIds, $erpIds): void {
+                        if ($masterIds !== []) {
+                            $w->whereIn('ml.crm_customer_master_id', $masterIds);
+                        }
+                        if ($erpIds !== []) {
+                            $method = $masterIds !== [] ? 'orWhereIn' : 'whereIn';
+                            $w->{$method}('ml.erp_customer_id', $erpIds);
+                        }
+                    })
+                    ->orderBy('ml.id')
+                    ->get([
+                        'ml.id as member_link_id',
+                        'ml.crm_customer_master_id',
+                        'ml.erp_customer_id',
+                        'ml.verification_status as member_verification_status',
+                        'ml.verified_at as member_verified_at',
+                        'ml.erp_member_code',
+                        'ma.id as member_account_id',
+                        'ma.name as member_name',
+                        'ma.phone as member_phone',
+                    ]);
+                foreach ($links as $lnk) {
+                    if ($lnk->crm_customer_master_id !== null && ! isset($linksByMasterId[$lnk->crm_customer_master_id])) {
+                        $linksByMasterId[$lnk->crm_customer_master_id] = $lnk;
+                    }
+                    if ($lnk->erp_customer_id !== null && ! isset($linksByErpId[$lnk->erp_customer_id])) {
+                        $linksByErpId[$lnk->erp_customer_id] = $lnk;
+                    }
+                }
+                $accountIds = $links->pluck('member_account_id')->filter()->unique()->values()->all();
+                if ($accountIds !== []) {
+                    $pointsByAccountId = DB::table('loyalty_points_ledger')
+                        ->whereIn('member_account_id', $accountIds)
+                        ->groupBy('member_account_id')
+                        ->selectRaw('member_account_id, COALESCE(SUM(points_delta), 0) as balance')
+                        ->pluck('balance', 'member_account_id')
+                        ->map(static fn ($v) => (int) $v)
+                        ->all();
+                }
+            }
+        }
 
         // Aggregate invoices & excluded items ONLY for the <=perPage customers on this page
         $codes = $rows->pluck('erp_customer_code')->filter(fn ($v) => $v !== null && $v !== '')->unique()->values()->all();
         $invMap = $codes !== [] ? SalesRules::customerActualInvoiceTotals($codes) : [];
         $excMap = $codes !== [] ? SalesRules::customerExcludedTotals($codes) : [];
 
-        $rows = $rows->map(static function ($row) use ($invMap, $excMap) {
+        $rows = $rows->map(static function ($row) use ($invMap, $excMap, $needsMemberFilter, $linksByMasterId, $linksByErpId, $pointsByAccountId) {
+            if (! $needsMemberFilter) {
+                $lnk = $linksByMasterId[$row->customer_master_id] ?? ($row->erp_customer_id !== null ? ($linksByErpId[$row->erp_customer_id] ?? null) : null);
+                $row->member_link_id = $lnk->member_link_id ?? null;
+                $row->member_verification_status = $lnk->member_verification_status ?? null;
+                $row->member_verified_at = $lnk->member_verified_at ?? null;
+                $row->erp_member_code = $lnk->erp_member_code ?? null;
+                $row->member_account_id = $lnk->member_account_id ?? null;
+                $row->member_name = $lnk->member_name ?? null;
+                $row->member_phone = $lnk->member_phone ?? null;
+                $row->member_points_balance = $lnk !== null ? ($pointsByAccountId[$lnk->member_account_id] ?? 0) : 0;
+            }
             $key = ($row->erp_source_system_join ?? '').'|'.($row->erp_customer_code ?? '');
             $inv = $invMap[$key] ?? null;
             $exc = $excMap[$key] ?? 0.0;

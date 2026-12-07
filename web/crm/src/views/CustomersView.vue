@@ -1,5 +1,12 @@
 <template>
-  <div>
+  <div class="customer-document">
+    <DocumentHeading title="ทะเบียนลูกค้า" english-title="Customer Register">
+      <template #actions>
+        <button v-if="isManager" type="button" class="btn" @click="openWorkflow('requests')">คำขอเปิดรหัส Bplus</button>
+        <button type="button" class="btn desktop-only" @click="csvModalOpen = true">นำเข้าไฟล์ CSV</button>
+        <button type="button" class="btn primary" @click="openQuickAdd()">เพิ่มร้านใหม่</button>
+      </template>
+    </DocumentHeading>
     <!-- Mobile Native App Customers Screen (<= 800px — Matches Mockup) -->
     <div class="mob-only mob-cust-shell">
       <div class="app-search-pill">
@@ -66,9 +73,6 @@
           class="app-list-row"
           @click="mobSheetCustomer = r"
         >
-          <span :class="['app-icon-box', isErpRow(r) ? '' : 'amber']">
-            {{ isErpRow(r) ? '🏢' : '🌱' }}
-          </span>
           <div class="app-list-body">
             <div class="mob-cust-top">
               <strong class="app-list-title">{{ r.display_name || r.customer_name || r.shop_name }}</strong>
@@ -76,14 +80,13 @@
                 {{
                   r.total_sales_net != null && Number(r.total_sales_net) > 0
                     ? `฿${fmt(r.total_sales_net)}`
-                    : isErpRow(r)
-                      ? 'ERP'
-                      : 'Lead'
+                    : ''
                 }}
               </span>
             </div>
             <span class="app-list-sub">
-              {{ r.erp_customer_code || r.internal_customer_code || `LEAD-${r.id}` }} ·
+              <b v-if="r.erp_customer_code">Bplus {{ r.erp_customer_code }}</b>
+              <span v-else>รอเปิดรหัส Bplus</span> ·
               {{ r.province || r.district || r.phone || 'ไม่ระบุพื้นที่' }}
             </span>
           </div>
@@ -113,15 +116,16 @@
       >
         <div v-if="mobSheetCustomer" class="stack-sm">
           <div class="row-actions">
-            <span class="tag blue">{{
-              mobSheetCustomer.erp_customer_code ||
-              mobSheetCustomer.internal_customer_code ||
-              `LEAD-${mobSheetCustomer.id}`
-            }}</span>
+            <strong v-if="mobSheetCustomer.erp_customer_code">Bplus {{ mobSheetCustomer.erp_customer_code }}</strong>
+            <span v-else class="small muted">รอเปิดรหัส Bplus</span>
             <span class="small muted"
               >📍 {{ mobSheetCustomer.province || mobSheetCustomer.district || 'ไม่ระบุพื้นที่' }}</span
             >
           </div>
+          <details v-if="mobSheetCustomer.internal_customer_code">
+            <summary>รหัสอ้างอิงภายใน CRM</summary>
+            <b>{{ mobSheetCustomer.internal_customer_code }}</b>
+          </details>
           <div class="form-grid-2">
             <div class="card panel-pad" style="padding: 11px 12px; background: #f8fafc; box-shadow: none">
               <div class="small muted">ยอดซื้อสุทธิ</div>
@@ -179,17 +183,7 @@
 
     <!-- Desktop Customers Workspace (> 800px) -->
     <div class="desktop-only">
-      <PageHeader title="ลูกค้า" subtitle="ค้นหาร้านค้าทั้งหมด ทั้งลูกค้าใน ERP ร้านใหม่ และสมาชิก">
-        <template #secondary>
-          <button v-if="isManager" type="button" class="btn" @click="openWorkflow('requests')">คำขอเปิดรหัส ERP</button>
-          <button type="button" class="btn" @click="csvModalOpen = true">📥 นำเข้าไฟล์ CSV</button>
-        </template>
-        <template #primary>
-          <button type="button" class="btn primary" @click="openQuickAdd()">＋ เพิ่มร้านใหม่</button>
-        </template>
-      </PageHeader>
-
-      <div class="card panel-pad mb-md">
+      <div class="card panel-pad mb-md customer-document-panel">
         <div class="head-filter segmented-tabs mb-sm">
           <button
             type="button"
@@ -270,14 +264,13 @@
       <SkeletonBlock v-if="isLoading && !rows.length" variant="table" :rows="7" />
       <div v-else-if="isError" class="error">{{ error?.message || 'โหลดทะเบียนลูกค้าไม่สำเร็จ' }}</div>
 
-      <div v-else class="card">
+      <div v-else class="card customer-document-panel">
         <div class="table-wrap desktop-table-only virt-scroll">
           <table class="table">
             <thead v-if="mode === 'master'">
               <tr>
-                <th>รหัส</th>
+                <th>รหัสลูกหนี้ Bplus</th>
                 <th>ชื่อร้านค้า</th>
-                <th>รหัส ERP</th>
                 <th>สถานะ CRM</th>
                 <th>สมาชิก</th>
                 <th>ยอดซื้อก่อน VAT</th>
@@ -286,7 +279,7 @@
             </thead>
             <thead v-else-if="mode === 'erp'">
               <tr>
-                <th>รหัส ERP</th>
+                <th>รหัสลูกหนี้ Bplus</th>
                 <th>ชื่อร้านค้า</th>
                 <th>จังหวัด / เบอร์โทร</th>
                 <th>พนักงานขาย</th>
@@ -297,7 +290,7 @@
             </thead>
             <thead v-else>
               <tr>
-                <th>รหัส</th>
+                <th>รหัสลูกหนี้ Bplus</th>
                 <th>ชื่อร้านค้า</th>
                 <th>ประเภท / พื้นที่</th>
                 <th>Pipeline</th>
@@ -315,15 +308,12 @@
                 @click="openDetailDrawer('master', r.customer_master_id)"
               >
                 <td>
-                  <span class="tag blue">{{ r.internal_customer_code }}</span>
+                  <b v-if="r.erp_customer_code" class="customer-account-code">{{ r.erp_customer_code }}</b>
+                  <span v-else class="small muted">รอเปิดรหัส Bplus</span>
                 </td>
                 <td>
                   <b>{{ r.display_name }}</b>
                   <div class="small muted">{{ r.phone || '—' }} · {{ r.province || r.district || 'ยังไม่ระบุ' }}</div>
-                </td>
-                <td>
-                  <span v-if="r.erp_customer_code" class="tag gray">{{ r.erp_customer_code }}</span>
-                  <span v-else class="small muted">ยังไม่เชื่อม ERP</span>
                 </td>
                 <td>
                   <span v-if="r.pipeline_stage" class="tag" :class="stageTagClass(r.pipeline_stage)">{{
@@ -368,7 +358,7 @@
             <tbody v-else-if="mode === 'erp'">
               <tr v-for="c in rows" :key="c.id" style="cursor: pointer" @click="openDetailDrawer('erp', c.id)">
                 <td>
-                  <span class="tag gray">{{ c.erp_customer_code }}</span>
+                  <b class="customer-account-code">{{ c.erp_customer_code }}</b>
                 </td>
                 <td>
                   <b>{{ c.customer_name }}</b>
@@ -390,7 +380,8 @@
             <tbody v-else>
               <tr v-for="l in rows" :key="l.id" style="cursor: pointer" @click="openDetailDrawer('lead', l.id)">
                 <td>
-                  <span class="tag blue">{{ l.internal_customer_code || `LEAD-${l.id}` }}</span>
+                  <b v-if="l.erp_customer_code" class="customer-account-code">{{ l.erp_customer_code }}</b>
+                  <span v-else class="small muted">รอเปิดรหัส Bplus</span>
                 </td>
                 <td>
                   <b>{{ l.shop_name }}</b>
@@ -416,51 +407,10 @@
 
             <tbody v-if="!rows.length">
               <tr>
-                <td colspan="7" class="placeholder">ไม่พบข้อมูลที่ตรงกับเงื่อนไขการค้นหา</td>
+                <td :colspan="mode === 'master' ? 6 : 7" class="placeholder">ไม่พบข้อมูลที่ตรงกับเงื่อนไขการค้นหา</td>
               </tr>
             </tbody>
           </table>
-        </div>
-
-        <!-- Mobile Card List (<800px) -->
-        <div class="mob-cards panel-pad">
-          <div v-for="r in rows" :key="r.customer_master_id || r.id" class="card mob-card" @click="openMobileRow(r)">
-            <div class="row-between-start">
-              <strong style="min-width: 0; flex: 1 1 170px">{{
-                r.display_name || r.customer_name || r.shop_name
-              }}</strong>
-              <span class="tag blue">{{ r.internal_customer_code || r.erp_customer_code || `LEAD-${r.id}` }}</span>
-            </div>
-            <div class="small muted mt-sm">
-              โทร: {{ r.phone || '—' }} · {{ r.province || r.district || 'ไม่ระบุพื้นที่' }}
-            </div>
-            <div v-if="r.total_sales_net != null" class="small mt-sm">
-              ยอดสุทธิ <b>{{ fmt(r.total_sales_net) }} ฿</b>
-            </div>
-            <div class="mob-card-actions">
-              <RouterLink
-                v-if="mode === 'master'"
-                :to="`/customer-360/${r.customer_master_id}`"
-                class="btn"
-                @click.stop
-              >
-                🔍 360°
-              </RouterLink>
-              <button
-                type="button"
-                class="btn light"
-                @click.stop="
-                  openVisitWizard({
-                    kind: mode === 'erp' || r.erp_customer_id ? 'erp' : 'lead',
-                    id: mode === 'master' ? r.erp_customer_id || r.crm_lead_id : r.id,
-                  })
-                "
-              >
-                📸 บันทึกเข้าพบ
-              </button>
-            </div>
-          </div>
-          <div v-if="!rows.length" class="placeholder">ไม่พบข้อมูลลูกค้า</div>
         </div>
 
         <div class="pager">
@@ -493,7 +443,7 @@
           >
           <button type="button" class="btn light" @click="openLeadRequest(item.crm_lead_id)">ดู Lead</button>
         </div>
-        <p class="small muted">สร้างลูกหนี้ใน Bplus ตามขั้นตอนเดิม จากนั้นซิงก์ ERP แล้วกลับมาตรวจ Candidate เพื่อยืนยันการผูก</p>
+        <p class="small muted">เปิดลูกหนี้ใน Bplus ตามชุดเลขลูกหนี้ที่ใช้อยู่ หลังซิงก์ให้ยืนยันการผูกด้วยรหัสที่บันทึกใน Bplus</p>
       </template>
       <template v-else>
         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px">
@@ -554,7 +504,8 @@ import { RouterLink } from 'vue-router';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import BaseModal from '../../../shared/components/BaseModal.vue';
 import MobileBottomSheet from '../../../shared/components/MobileBottomSheet.vue';
-import PageHeader from '../../../shared/components/PageHeader.vue';
+import DocumentHeading from '../components/DocumentHeading.vue';
+import '../components/customer-document.css';
 import SkeletonBlock from '../../../shared/components/SkeletonBlock.vue';
 import { askConfirm, toast } from '../../../shared/composables/useUiStore.js';
 import {
@@ -623,6 +574,7 @@ const { data, isLoading, isError, error } = useQuery({
       per_page: String(perPage.value),
     });
     if (search.value) p.set('q', search.value);
+    if (mode.value !== 'leads') p.set('sort', 'code_asc');
     if (mode.value === 'master') {
       p.set('filter', masterFilter.value);
       return crmGet(`/customer-master?${p.toString()}`, { signal });
@@ -644,10 +596,6 @@ function openMobileRow(r) {
   if (mode.value === 'master') openDetailDrawer('master', r.customer_master_id);
   else if (mode.value === 'erp') openDetailDrawer('erp', r.id);
   else openDetailDrawer('lead', r.id);
-}
-
-function isErpRow(r) {
-  return mode.value === 'erp' || Boolean(r?.erp_customer_id || r?.erp_customer_code);
 }
 
 function cleanPhone(raw) {

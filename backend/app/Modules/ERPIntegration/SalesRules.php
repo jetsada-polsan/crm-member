@@ -24,30 +24,77 @@ final class SalesRules
 
     public const ACTUAL_DOCUMENT_PROPERTIES = [302, 307, 308, 337];
 
-    private static ?string $requestErpVersion = null;
+    /** @var array<string, string> */
+    private static array $requestScopeParts = [];
+
+    private const SCOPE_KEY_MAP = [
+        'invoices' => 'popstar:ver_inv',
+        'customers' => 'popstar:ver_cust',
+        'products' => 'popstar:ver_prod',
+        'members' => 'popstar:ver_mem',
+    ];
 
     /**
-     * Fast (<0.2ms) cache version key derived from PK max IDs + explicit invalidation counter.
+     * Fast (<0.2ms) cache version key derived from PK max IDs + scoped invalidation counters.
      * Automatically detects external PostgreSQL inserts (e.g. CLI sync scripts) on the next request.
      */
-    public static function erpCacheVersion(): string
+    public static function erpCacheVersion(string $scope = 'all'): string
     {
-        if (self::$requestErpVersion !== null) {
-            return self::$requestErpVersion;
-        }
-        $bump = (int) Cache::get('popstar:erp_cache_ver', 1);
-        $maxInv = (int) (DB::table('erp_sales_invoices')->max('id') ?? 0);
-        $maxCust = (int) (DB::table('erp_customers')->max('id') ?? 0);
+        $part = static function (string $name): string {
+            if (isset(self::$requestScopeParts[$name])) {
+                return self::$requestScopeParts[$name];
+            }
 
-        return self::$requestErpVersion = "{$bump}:{$maxInv}:{$maxCust}";
+            $value = match ($name) {
+                'invoices' => ((int) Cache::get(self::SCOPE_KEY_MAP['invoices'], 1))
+                    .':'.((int) (DB::table('erp_sales_invoices')->max('id') ?? 0)),
+                'customers' => ((int) Cache::get(self::SCOPE_KEY_MAP['customers'], 1))
+                    .':'.((int) (DB::table('erp_customers')->max('id') ?? 0)),
+                'products' => ((int) Cache::get(self::SCOPE_KEY_MAP['products'], 1))
+                    .':'.((int) (DB::table('erp_products')->max('id') ?? 0))
+                    .':'.((int) (DB::table('erp_product_prices')->max('id') ?? 0)),
+                'members' => (string) ((int) Cache::get(self::SCOPE_KEY_MAP['members'], 1)),
+                default => (string) ((int) Cache::get('popstar:erp_cache_ver', 1)),
+            };
+
+            return self::$requestScopeParts[$name] = $value;
+        };
+
+        return match ($scope) {
+            'invoices' => 'inv:'.$part('invoices'),
+            'customers' => 'cust:'.$part('customers'),
+            'products' => 'prod:'.$part('products'),
+            'members' => 'mem:'.$part('members'),
+            'sales_cust' => 'sc:'.$part('invoices').'|'.$part('customers'),
+            default => 'all:'.$part('global').'|'.$part('invoices').'|'.$part('customers').'|'.$part('products').'|'.$part('members'),
+        };
     }
 
-    public static function invalidateCache(): void
+    public static function invalidateCache(string $scope = 'all'): void
     {
-        self::$requestErpVersion = null;
-        if (! app()->runningUnitTests()) {
-            $next = ((int) Cache::get('popstar:erp_cache_ver', 1)) + 1;
-            Cache::forever('popstar:erp_cache_ver', $next);
+        self::$requestScopeParts = [];
+        if (app()->runningUnitTests()) {
+            return;
+        }
+
+        $bump = static function (string $cacheKey): void {
+            $next = ((int) Cache::get($cacheKey, 1)) + 1;
+            Cache::forever($cacheKey, $next);
+        };
+
+        if ($scope === 'all') {
+            $bump('popstar:erp_cache_ver');
+            foreach (self::SCOPE_KEY_MAP as $cacheKey) {
+                $bump($cacheKey);
+            }
+
+            return;
+        }
+
+        if (isset(self::SCOPE_KEY_MAP[$scope])) {
+            $bump(self::SCOPE_KEY_MAP[$scope]);
+        } else {
+            $bump('popstar:erp_cache_ver');
         }
     }
 
@@ -59,19 +106,19 @@ final class SalesRules
     /**
      * Cache heavy read-only ERP mirror aggregations (automatically bypassed during unit tests).
      *
-     * Uses stale-while-revalidate: every ERP sync batch bumps the version, but the
+     * Uses stale-while-revalidate: every ERP sync batch bumps the matching scope version, but the
      * previous result keeps being served immediately while a single locked refresh
      * recomputes it after the response. This avoids every user paying (and
      * concurrently repeating) the full aggregation after each 15-minute sync push.
      * Pass $allowStale = false for data that drives access control.
      */
-    public static function cacheRemember(string $key, int $ttlSeconds, callable $compute, bool $allowStale = true): mixed
+    public static function cacheRemember(string $key, int $ttlSeconds, callable $compute, bool $allowStale = true, string $scope = 'all'): mixed
     {
         if (app()->runningUnitTests()) {
             return $compute();
         }
         $fullKey = 'popstar:v5:'.$key;
-        $version = self::erpCacheVersion();
+        $version = self::erpCacheVersion($scope);
         $entry = Cache::get($fullKey);
 
         if (is_array($entry) && array_key_exists('data', $entry)) {
@@ -80,11 +127,11 @@ final class SalesRules
                 return $entry['data'];
             }
             if ($allowStale && $age < self::STALE_SERVE_MAX_SECONDS) {
-                defer(static function () use ($fullKey, $ttlSeconds, $compute): void {
-                    Cache::lock($fullKey.':refresh', 600)->get(static function () use ($fullKey, $ttlSeconds, $compute): void {
-                        self::$requestErpVersion = null;
+                defer(static function () use ($fullKey, $ttlSeconds, $compute, $scope): void {
+                    Cache::lock($fullKey.':refresh', 600)->get(static function () use ($fullKey, $ttlSeconds, $compute, $scope): void {
+                        self::$requestScopeParts = [];
                         $current = Cache::get($fullKey);
-                        $version = self::erpCacheVersion();
+                        $version = self::erpCacheVersion($scope);
                         if (is_array($current) && ($current['version'] ?? null) === $version && time() - (int) ($current['at'] ?? 0) < $ttlSeconds) {
                             return;
                         }
@@ -313,7 +360,7 @@ final class SalesRules
             ->mapWithKeys(static fn (object $row): array => [
                 $row->source_system.'|'.$row->erp_customer_code => (float) ($row->excluded_before_vat ?? 0),
             ])
-            ->all());
+            ->all(), true, 'invoices');
         $wanted = array_flip($customerCodes);
 
         return array_filter(
@@ -343,7 +390,7 @@ final class SalesRules
             ->mapWithKeys(static fn (object $row): array => [
                 $row->source_system.'|'.$row->erp_customer_code => (array) $row,
             ])
-            ->all());
+            ->all(), true, 'invoices');
         $wanted = array_flip($customerCodes);
         $matched = [];
         foreach ($all as $key => $row) {

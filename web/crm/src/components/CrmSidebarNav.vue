@@ -29,8 +29,11 @@
           v-if="group.directPath || group.items.length === 1"
           :to="group.directPath || group.items[0].path"
           :class="['peak-group-head', 'is-direct', { active: isGroupActive(group) }]"
-          @mouseenter="$emit('prefetch', group.directRouteName || group.items[0].name)"
-          @click="$emit('navigate')"
+          @mouseenter="handleHoverPrefetch(group.directRouteName || group.items[0].name)"
+          @focus="handleHoverPrefetch(group.directRouteName || group.items[0].name)"
+          @mouseleave="cancelDataPrefetch"
+          @blur="cancelDataPrefetch"
+          @click="handleNavigate"
         >
           <span class="peak-group-icon" aria-hidden="true">{{ group.icon }}</span>
           <span class="peak-group-label">{{ group.items.length === 1 ? group.items[0].label : group.title }}</span>
@@ -64,9 +67,11 @@
               :key="item.name"
               :to="item.path"
               :class="['peak-subitem', { active: activeRouteName === item.name }]"
-              @mouseenter="$emit('prefetch', item.name)"
-              @focus="$emit('prefetch', item.name)"
-              @click="$emit('navigate')"
+              @mouseenter="handleHoverPrefetch(item.name)"
+              @focus="handleHoverPrefetch(item.name)"
+              @mouseleave="cancelDataPrefetch"
+              @blur="cancelDataPrefetch"
+              @click="handleNavigate"
             >
               <span class="peak-subdot" aria-hidden="true"></span>
               <span class="peak-sublabel">{{ item.label }}</span>
@@ -82,7 +87,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 
 const props = defineProps({
@@ -91,7 +96,33 @@ const props = defineProps({
   offlineDraftCount: { type: Number, default: 0 },
 });
 
-defineEmits(['prefetch', 'navigate', 'open-visit', 'open-quick-add']);
+const emit = defineEmits(['prefetch', 'navigate', 'open-visit', 'open-quick-add']);
+
+let dataPrefetchTimer = null;
+
+function cancelDataPrefetch() {
+  if (dataPrefetchTimer !== null) {
+    clearTimeout(dataPrefetchTimer);
+    dataPrefetchTimer = null;
+  }
+}
+
+function handleHoverPrefetch(routeName) {
+  if (!routeName) return;
+  emit('prefetch', { name: routeName, withData: false });
+  cancelDataPrefetch();
+  dataPrefetchTimer = setTimeout(() => {
+    dataPrefetchTimer = null;
+    emit('prefetch', { name: routeName, withData: true });
+  }, 150);
+}
+
+function handleNavigate() {
+  cancelDataPrefetch();
+  emit('navigate');
+}
+
+onBeforeUnmount(cancelDataPrefetch);
 
 const openGroupId = ref(null);
 

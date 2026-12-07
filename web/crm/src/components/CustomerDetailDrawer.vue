@@ -18,16 +18,18 @@
     <template v-else-if="detailModal.kind === 'master' && data">
       <div class="card panel-pad" style="margin-bottom: 14px">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
-          <span class="tag blue">{{ data.internal_customer.internal_customer_code }}</span>
-          <span class="tag" :class="data.internal_customer.link_status === 'linked' ? 'green' : 'orange'">
-            {{ data.internal_customer.link_status === 'linked' ? 'เชื่อม ERP แล้ว' : 'ข้อมูล CRM (ยังไม่เปิดหน้าบัญชี ERP)' }}
-          </span>
+          <strong v-if="data.erp_customer?.erp_customer_code">Bplus {{ data.erp_customer.erp_customer_code }}</strong>
+          <span v-else class="tag orange">รอเปิดรหัส Bplus</span>
         </div>
         <h4 style="margin: 10px 0 4px">{{ data.internal_customer.display_name }}</h4>
         <div class="small muted">
           โทร: {{ data.internal_customer.phone || '—' }} · {{ data.internal_customer.shop_type || 'ร้านค้า' }} ·
           {{ data.internal_customer.province || data.internal_customer.district || 'ยังไม่ระบุพื้นที่' }}
         </div>
+        <details v-if="data.internal_customer.internal_customer_code" class="small muted">
+          <summary>รหัสอ้างอิงภายใน CRM</summary>
+          <b>{{ data.internal_customer.internal_customer_code }}</b>
+        </details>
         <div style="display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap">
           <button
             v-if="data.erp_customer"
@@ -44,6 +46,30 @@
             @click="launchVisit('lead', data.crm_lead.id)"
           >
             📸 บันทึกเข้าพบร้านค้านี้
+          </button>
+          <button
+            v-if="!isExecutive"
+            type="button"
+            class="btn light"
+            @click="
+              launchQuotation(
+                data.erp_customer
+                  ? {
+                      erp_customer_id: data.erp_customer.id,
+                      phone: data.erp_customer.phone || data.internal_customer.phone,
+                      address: data.erp_customer.address,
+                    }
+                  : {
+                      walk_in_name: data.internal_customer.display_name,
+                      phone: data.internal_customer.phone,
+                      address: [data.crm_lead?.address, data.crm_lead?.district, data.crm_lead?.province]
+                        .filter(Boolean)
+                        .join(' '),
+                    }
+              )
+            "
+          >
+            🧾 ออกใบเสนอราคา
           </button>
           <RouterLink :to="`/customer-360/${detailModal.id}`" class="btn light" @click="closeDetailDrawer()">
             🔍 เปิดหน้า Customer 360°
@@ -260,9 +286,25 @@
       <div class="card panel-pad" style="margin-bottom: 14px">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
           <span class="tag gray">{{ data.customer.erp_customer_code }}</span>
-          <button type="button" class="btn primary" @click="launchVisit('erp', data.customer.id)">
-            📸 บันทึกเข้าพบลูกค้านี้
-          </button>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap">
+            <button
+              v-if="!isExecutive"
+              type="button"
+              class="btn light"
+              @click="
+                launchQuotation({
+                  erp_customer_id: data.customer.id,
+                  phone: data.customer.phone,
+                  address: data.customer.address,
+                })
+              "
+            >
+              🧾 ออกใบเสนอราคา
+            </button>
+            <button type="button" class="btn primary" @click="launchVisit('erp', data.customer.id)">
+              📸 บันทึกเข้าพบลูกค้านี้
+            </button>
+          </div>
         </div>
         <h4 style="margin: 10px 0 6px">{{ data.customer.customer_name }}</h4>
         <div class="minirow">
@@ -329,6 +371,21 @@
             stageLabel(data.lead.pipeline_stage)
           }}</span>
           <div style="display: flex; gap: 8px; flex-wrap: wrap">
+            <button
+              v-if="!isExecutive"
+              type="button"
+              class="btn light"
+              @click="
+                launchQuotation({
+                  erp_customer_id: data.lead.converted_erp_customer_id || undefined,
+                  walk_in_name: data.lead.converted_erp_customer_id ? undefined : data.lead.shop_name,
+                  phone: data.lead.phone,
+                  address: [data.lead.address, data.lead.district, data.lead.province].filter(Boolean).join(' '),
+                })
+              "
+            >
+              🧾 ใบเสนอราคา
+            </button>
             <button
               v-if="!data.lead.converted_erp_customer_id"
               type="button"
@@ -441,7 +498,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue';
-import { RouterLink } from 'vue-router';
+import { RouterLink, useRouter } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
 import SlideOverDrawer from '../../../shared/components/SlideOverDrawer.vue';
 import NiceDateInput from '../../../shared/components/NiceDateInput.vue';
@@ -458,6 +515,7 @@ import {
   detailModal,
   fmt,
   invalidateCrmData,
+  isExecutive,
   isManager,
   openDetailDrawer,
   openLightbox,
@@ -536,9 +594,21 @@ const drawerSubtitle = computed(() => {
   return 'ข้อมูลลูกค้าที่เก็บจากทีมขายภาคสนาม';
 });
 
+const router = useRouter();
+
 function launchVisit(kind, id) {
   closeDetailDrawer();
   openVisitWizard({ kind, id });
+}
+
+function launchQuotation(opts = {}) {
+  const query = { create: '1' };
+  if (opts.erp_customer_id) query.erp_customer_id = String(opts.erp_customer_id);
+  else if (opts.walk_in_name) query.walk_in_name = String(opts.walk_in_name);
+  if (opts.phone) query.phone = String(opts.phone);
+  if (opts.address) query.address = String(opts.address);
+  closeDetailDrawer();
+  router.push({ name: 'quotations', query });
 }
 
 async function saveLead() {
